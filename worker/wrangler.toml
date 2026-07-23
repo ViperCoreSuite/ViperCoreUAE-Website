@@ -49,4 +49,4 @@ bucket_name = "vipercore-releases-india-retail"
 # pinned to the production site origin in normal operation.
 [vars]
 # Comma-separated allowlist; the worker reflects a matching caller Origin.
-ALLOWED_ORIGIN = "https://viper-core.com,https://vipercore-site.pages.dev"
+ALLOWED_ORIGIN = "https://viper-core.com,https://vipercore-site.pages.dev,https://vipercore-india-site.pages.dev"
