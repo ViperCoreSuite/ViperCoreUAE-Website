@@ -8,11 +8,13 @@
  *   POST /subscription-status
  *   POST /admin-reset-password-self
  *   POST /license-lease        (signed licence lease; see src/license.ts)
+ *   POST /billing/start | /billing/confirm | /billing/razorpay-webhook  (src/billing.ts)
  */
 
 import { issueLease, parseLeaseRequest } from "./license";
+import { BillingError, confirmBilling, handleWebhook, linkBillingOnActivation, startBilling, type BillingEnv } from "./billing";
 
-interface Env {
+interface Env extends BillingEnv {
   /**
    * Per-edition D1 databases. Restaurant and Retail — each shipped separately
    * for the UAE and India markets — are separate products with their own
@@ -340,6 +342,10 @@ async function initializeTenant(db: D1Database, body: Record<string, unknown>, c
     .prepare("UPDATE activation_keys SET status = 'used', used_tenant_id = ?, used_at = datetime('now') WHERE id = ?")
     .bind(tenantResult.id, keyResult.id)
     .run();
+
+  // A key bought online: tie its Razorpay subscription to this tenant so
+  // renewals extend it, and honour any period already charged.
+  await linkBillingOnActivation(db, keyResult.id, tenantResult.id);
 
   return json({ success: true, tenant: tenantResult, adminUser: adminResult }, 200, cors);
 }
@@ -1010,6 +1016,24 @@ export default {
       return json({ success: false, message: "Method not allowed" }, 405, cors);
     }
 
+    if (path === "billing/razorpay-webhook") {
+      try {
+        const raw = await request.text();
+        const result = await handleWebhook(
+          env,
+          raw,
+          request.headers.get("X-Razorpay-Signature") || "",
+          request.headers.get("X-Razorpay-Event-Id") || "",
+          (p) => selectDb(env, p)
+        );
+        return json(result, 200, cors);
+      } catch (error: unknown) {
+        if (error instanceof BillingError) return json({ success: false, message: error.message }, error.status, cors);
+        console.error("razorpay webhook error:", error);
+        return json({ success: false, message: "Internal error" }, 500, cors);
+      }
+    }
+
     let body: Record<string, unknown> = {};
     try {
       body = await request.json();
@@ -1053,6 +1077,10 @@ export default {
           return await subscriptionStatus(db, body, cors);
         case "admin-reset-password-self":
           return await adminResetPasswordSelf(db, body, cors);
+        case "billing/start":
+          return json(await startBilling(db, env, product, body), 200, cors);
+        case "billing/confirm":
+          return json(await confirmBilling(db, env, product, body), 200, cors);
         case "license-lease": {
           if (!env.LICENSE_SIGNING_KEY) {
             return json({ success: false, message: "Licensing is not configured" }, 503, cors);
@@ -1066,6 +1094,9 @@ export default {
           return json({ success: false, message: "Not found" }, 404, cors);
       }
     } catch (error: unknown) {
+      if (error instanceof BillingError) {
+        return json({ success: false, message: error.message }, error.status, cors);
+      }
       // Log the real error for operators (visible via `wrangler tail` / the
       // Cloudflare dashboard's Worker logs), but never leak internals
       // (stack traces, D1/SQL error text, etc.) to the caller.

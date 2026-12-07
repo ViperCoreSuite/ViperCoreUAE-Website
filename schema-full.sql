@@ -28,7 +28,7 @@ CREATE INDEX IF NOT EXISTS idx_activation_keys_status ON activation_keys (status
 CREATE TABLE IF NOT EXISTS download_keys (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     key_code TEXT NOT NULL UNIQUE,
-    product TEXT NOT NULL CHECK (product IN ('restaurant', 'retail')),
+    product TEXT NOT NULL CHECK (product IN ('restaurant', 'retail', 'india-restaurant', 'india-retail')),
     version TEXT,                          -- specific version to serve, or NULL = latest active release
     status TEXT NOT NULL DEFAULT 'active'
         CHECK (status IN ('active', 'revoked')),
@@ -145,3 +145,30 @@ CREATE TABLE IF NOT EXISTS update_audit_log (
 );
 
 CREATE INDEX IF NOT EXISTS idx_update_audit_log_tenant ON update_audit_log (tenant_id);
+
+-- Razorpay billing (worker/migrations/0005_billing.sql)
+CREATE TABLE IF NOT EXISTS billing_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    razorpay_subscription_id TEXT NOT NULL UNIQUE,
+    plan TEXT NOT NULL CHECK (plan IN ('monthly', 'yearly')),
+    status TEXT NOT NULL DEFAULT 'created',
+    current_end TEXT,
+    customer_name TEXT,
+    business_name TEXT,
+    email TEXT,
+    phone TEXT,
+    activation_key_id INTEGER REFERENCES activation_keys(id),
+    download_key_id INTEGER REFERENCES download_keys(id),
+    tenant_id INTEGER REFERENCES tenants(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_billing_accounts_key ON billing_accounts (activation_key_id);
+CREATE INDEX IF NOT EXISTS idx_billing_accounts_tenant ON billing_accounts (tenant_id);
+
+-- 3) Webhook idempotency: Razorpay retries deliveries.
+CREATE TABLE IF NOT EXISTS billing_events (
+    event_id TEXT PRIMARY KEY,
+    event TEXT NOT NULL,
+    received_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
