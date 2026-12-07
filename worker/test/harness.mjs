@@ -57,14 +57,30 @@ function freshDb() {
 class R2Mock {
   constructor() {
     this.objects = new Map();
+    this.meta = new Map();
   }
-  put(key, bytes) {
-    this.objects.set(key, bytes);
+  put(key, bytes, opts) {
+    const value = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes;
+    this.objects.set(key, value);
+    this.meta.set(key, { customMetadata: opts?.customMetadata || {}, uploaded: new Date() });
+    return Promise.resolve({ key });
   }
   async get(key) {
     const v = this.objects.get(key);
     if (!v) return null;
-    return { body: v, size: v.length, httpEtag: '"test-etag"' };
+    return { body: v, size: v.length, httpEtag: '"test-etag"', customMetadata: this.meta.get(key)?.customMetadata || {} };
+  }
+  async list({ prefix = '' } = {}) {
+    const objects = [...this.objects.entries()]
+      .filter(([k]) => k.startsWith(prefix))
+      .map(([key, v]) => ({ key, size: v.length, uploaded: this.meta.get(key)?.uploaded || new Date() }));
+    return { objects, truncated: false };
+  }
+  async delete(keys) {
+    for (const k of [].concat(keys)) {
+      this.objects.delete(k);
+      this.meta.delete(k);
+    }
   }
 }
 

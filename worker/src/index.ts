@@ -14,6 +14,7 @@
 
 import { issueLease, parseLeaseRequest } from "./license";
 import { BillingError, confirmBilling, handleWebhook, linkBillingOnActivation, startBilling, type BillingEnv } from "./billing";
+import { getBackup, listBackups, putBackup } from "./backup";
 import { CloudError, type CloudEnv, feedbackForm, ownerDashboard, ownerLogin, ownerOverview, publicMenu, setOwnerCredentials, submitFeedback, syncCloud, syncMenu } from "./cloud";
 
 interface Env extends BillingEnv, CloudEnv {
@@ -1006,6 +1007,13 @@ export default {
       try {
         if (path === "latest-release") return await latestRelease(env, url, cors);
         if (path === "owner") return ownerDashboard();
+        if (path === "cloud/backups" || path.startsWith("cloud/backup/")) {
+          const p = String(url.searchParams.get("product") || "").toLowerCase();
+          const bdb = selectDb(env, p);
+          if (!bdb) return json({ success: false, message: "Unknown product" }, 400, cors);
+          if (path === "cloud/backups") return json(await listBackups(request, bdb, selectBucket(env, p), env, p), 200, cors);
+          return await getBackup(request, bdb, selectBucket(env, p), env, p, path.slice("cloud/backup/".length), cors);
+        }
         if (path === "owner/api/overview") {
           const bearer = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
           return json(await ownerOverview(env, bearer, url.searchParams, (p) => selectDb(env, p)), 200, cors);
@@ -1023,6 +1031,19 @@ export default {
       } catch (error: unknown) {
         if (error instanceof CloudError) return json({ success: false, message: error.message }, error.status, cors);
         console.error("Unhandled worker error (GET):", error);
+        return json({ success: false, message: "Internal error" }, 500, cors);
+      }
+    }
+
+    if (request.method === "PUT" && path === "cloud/backup") {
+      try {
+        const p = String(url.searchParams.get("product") || "").toLowerCase();
+        const bdb = selectDb(env, p);
+        if (!bdb) return json({ success: false, message: "Unknown product" }, 400, cors);
+        return json(await putBackup(request, bdb, selectBucket(env, p), env, p), 200, cors);
+      } catch (error: unknown) {
+        if (error instanceof CloudError) return json({ success: false, message: error.message }, error.status, cors);
+        console.error("backup upload error:", error);
         return json({ success: false, message: "Internal error" }, 500, cors);
       }
     }
