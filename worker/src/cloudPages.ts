@@ -57,7 +57,7 @@ export function menuPage(outlet: Record<string, any>, items: Array<Record<string
     `${outlet.name || "Menu"} · Menu`,
     `<h1>${esc(outlet.name || "Menu")}</h1>
      ${outlet.address ? `<p class="muted small">${esc(outlet.address)}</p>` : ""}
-     <p class="muted small">Live from the counter. Prices include applicable taxes unless the bill says otherwise.</p>
+     <p class="muted small">Live from the counter. ${esc(outlet.price_note || "Prices as charged at the counter.")}</p>
      ${sections || `<p class="muted" style="margin-top:2rem">The menu is being updated. Please ask at the counter.</p>`}
      <footer>Menu by ViperCore</footer>`,
     `.off{color:var(--muted)}`
@@ -101,6 +101,8 @@ const $=(s)=>document.querySelector(s);const app=$('#app');
 const inr=(n)=>'₹'+Number(n||0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
 const esc=(v)=>String(v??'').replace(/[&<>"']/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const localDate=()=>{const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+const bills=(n)=>(n||0)+(Number(n)===1?' bill':' bills');
+const METHOD={cash:'Cash',card:'Card',upi:'UPI',other:'Other'};const method=(m)=>METHOD[m]||String(m||'Other').replace(/^./,c=>c.toUpperCase());
 const ago=(s)=>{if(!s)return 'never';const m=Math.round((Date.now()-Date.parse(s.replace(' ','T')+'Z'))/6e4);return m<2?'just now':m<60?m+' min ago':m<1440?Math.round(m/60)+' h ago':Math.round(m/1440)+' days ago'};
 function login(msg){app.innerHTML='<h1>Owner dashboard</h1><p class="muted">Sales from every outlet, as the tills sync.</p><form id="f"><label for="e">Email</label><input id="e" type="email" autocomplete="username" required><label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required>'+(msg?'<p class="small" role="alert" style="color:var(--err)">'+esc(msg)+'</p>':'')+'<p style="margin-top:1.25rem"><button>Sign in</button></p><p class="muted small">Set the email and password on the till: Settings, Cloud and online.</p></form>';
  $('#f').onsubmit=async(e)=>{e.preventDefault();const r=await fetch('/owner/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:$('#e').value,password:$('#p').value})});const d=await r.json().catch(()=>({}));if(!d.success)return login(d.message||'Could not sign in.');localStorage.setItem('vc_owner',d.token);load(7)}}
@@ -108,11 +110,11 @@ async function load(days){const t=localStorage.getItem('vc_owner');if(!t)return 
  const r=await fetch('/owner/api/overview?days='+days+'&today='+localDate(),{headers:{Authorization:'Bearer '+t}});const d=await r.json().catch(()=>({}));
  if(!d.success){localStorage.removeItem('vc_owner');return login(d.message)}
  let h='<div class="top"><h1>Owner dashboard</h1><span class="small muted">'+esc(d.email)+' · <a href="#" id="out">Sign out</a></span></div><p class="tabs small">'+[1,7,30].map(n=>'<a href="#" data-d="'+n+'"'+(n===d.days?' aria-current="true"':'')+'>'+(n===1?'Today':'Last '+n+' days')+'</a>').join('')+'</p>';
- for(const o of d.outlets){const max=Math.max(1,...o.series.map(s=>s.sales));const total=o.series.reduce((a,s)=>a+s.sales,0);const bills=o.series.reduce((a,s)=>a+s.bills,0);
+ for(const o of d.outlets){const max=Math.max(1,...o.series.map(s=>s.sales));const total=o.series.reduce((a,s)=>a+s.sales,0);const nBills=o.series.reduce((a,s)=>a+s.bills,0);
   h+='<section><h2 class="on">'+esc(o.outlet.name||'Outlet')+'</h2><p class="muted small">Last sync '+ago(o.outlet.lastSyncAt)+(o.outlet.menuPublic?' · <a href="/m/'+esc(o.outlet.slug)+'" target="_blank" rel="noopener">online menu</a>':'')+'</p>';
-  h+='<div class="kpis"><div><p class="muted small">Today</p><p class="k num">'+inr(o.today.sales)+'</p><p class="muted small num">'+(o.today.bills||0)+' bills</p></div><div><p class="muted small">Yesterday</p><p class="k num">'+inr(o.yesterday&&o.yesterday.sales)+'</p><p class="muted small num">'+((o.yesterday&&o.yesterday.bills)||0)+' bills</p></div><div><p class="muted small">'+(d.days===1?'Today':'Last '+d.days+' days')+'</p><p class="k num">'+inr(total)+'</p><p class="muted small num">'+bills+' bills</p></div></div>';
+  h+='<div class="kpis"><div><p class="muted small">Today</p><p class="k num">'+inr(o.today.sales)+'</p><p class="muted small num">'+bills(o.today.bills)+'</p></div><div><p class="muted small">Yesterday</p><p class="k num">'+inr(o.yesterday&&o.yesterday.sales)+'</p><p class="muted small num">'+bills(o.yesterday&&o.yesterday.bills)+'</p></div><div><p class="muted small">'+(d.days===1?'Today':'Last '+d.days+' days')+'</p><p class="k num">'+inr(total)+'</p><p class="muted small num">'+bills(nBills)+'</p></div></div>';
   h+='<h3>Sales by day</h3>'+(o.series.length?o.series.map(s=>'<div class="bar"><span class="num small">'+esc(s.date.slice(5))+'</span><span class="track"><span style="width:'+(s.sales/max*100).toFixed(1)+'%"></span></span><span class="num small">'+inr(s.sales)+'</span></div>').join(''):'<p class="muted small">No sales synced in this period.</p>');
-  h+='<h3>Payments</h3>'+(o.payments.length?o.payments.map(p=>'<div class="row small"><span>'+esc(p.method)+'</span><span class="num">'+inr(p.sales)+' · '+p.bills+'</span></div>').join(''):'<p class="muted small">None yet.</p>');
+  h+='<h3>Payments</h3>'+(o.payments.length?o.payments.map(p=>'<div class="row small"><span>'+esc(method(p.method))+'</span><span class="num">'+inr(p.sales)+' · '+bills(p.bills)+'</span></div>').join(''):'<p class="muted small">None yet.</p>');
   h+='<h3>Top items</h3>'+(o.topItems.length?o.topItems.map(i=>'<div class="row small"><span>'+esc(i.name)+'</span><span class="num">'+i.qty+' sold · '+inr(i.sales)+'</span></div>').join(''):'<p class="muted small">None yet.</p>');
   h+='<h3>Customer feedback</h3>'+(o.feedback.count?'<p class="small"><span class="num">'+o.feedback.average+'</span> out of 5 from '+o.feedback.count+' ratings</p>':'<p class="muted small">'+(o.outlet.feedbackEnabled?'No ratings yet.':'Feedback QR on receipts is off on the till.')+'</p>')+o.feedback.recent.map(f=>'<div class="row small"><span>'+'<span class="dot" style="background:'+(f.rating>=4?'var(--ok)':f.rating<=2?'var(--err)':'var(--warn)')+'"></span>'+f.rating+'/5 '+esc(f.comment||'')+'</span><span class="muted num">bill '+f.billno+'</span></div>').join('');
   h+='</section>'}

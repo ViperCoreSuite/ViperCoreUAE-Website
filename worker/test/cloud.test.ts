@@ -23,7 +23,7 @@ const order = (billno: number, total: number, extra: Record<string, unknown> = {
   items: [{ name: 'Masala Dosa', category: 'Mains', qty: 2, total: total * 0.6 }, { name: 'Filter Coffee', category: 'Drinks', qty: 1, total: total * 0.4 }],
   ...extra,
 });
-const outlet = { name: 'Chai Point Indiranagar', address: '12 CMH Road', phone: '+91 98765 43210', menuPublic: true, feedbackEnabled: true };
+const outlet = { name: 'Chai Point Indiranagar', address: '12 CMH Road', phone: '+91 98765 43210', menuPublic: true, feedbackEnabled: true, priceNote: 'GST is added to the bill.' };
 
 async function sync(ctx: any, body: Record<string, unknown>) {
   return post(worker, ctx.env, 'cloud/sync', { product: 'india-restaurant', lease: ctx.lease, outlet, ...body });
@@ -90,6 +90,7 @@ describe('online menu', () => {
     expect(page.body).toContain('Masala Dosa');
     expect(page.body).toContain('₹90.00');
     expect(page.body).toContain('Sold out');
+    expect(page.body).toContain('GST is added to the bill.');
     expect(page.body.indexOf('Starters')).toBeLessThan(page.body.indexOf('Mains'));
     await post(worker, ctx.env, 'cloud/menu', { product: 'india-restaurant', lease: ctx.lease, outlet, chunk: 0, items: [items[0]] });
     expect((await get(worker, ctx.env, `m/${r.body.slug}`)).body).not.toContain('Chicken 65');
@@ -163,5 +164,16 @@ describe('owner dashboard', () => {
     const page = await get(worker, ctx.env, 'owner');
     expect(page.status).toBe(200);
     expect(page.body).toContain('ViperCore owner dashboard');
+  });
+});
+
+describe('resilience', () => {
+  it('owner login and public pages still work when another edition database is missing its tables', async () => {
+    const ctx = await till();
+    const s = await sync(ctx, { orders: [order(1, 100)] });
+    await post(worker, ctx.env, 'cloud/owner-credentials', { product: 'india-restaurant', lease: ctx.lease, outlet, email: 'o@example.in', password: 'longenough' });
+    ctx.restaurant.exec('DROP TABLE cloud_outlets');
+    expect((await post(worker, ctx.env, 'owner/login', { email: 'o@example.in', password: 'longenough' })).status).toBe(200);
+    expect((await get(worker, ctx.env, `m/${s.body.slug}`)).status).toBe(200);
   });
 });

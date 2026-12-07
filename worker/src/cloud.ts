@@ -116,19 +116,20 @@ async function upsertOutlet(db: D1Database, tenantRowId: number, outlet: Record<
     const slug = slugify(name || "outlet");
     await db
       .prepare(
-        `INSERT INTO cloud_outlets (tenant_id, slug, name, address, phone, menu_public, feedback_enabled, last_sync_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+        `INSERT INTO cloud_outlets (tenant_id, slug, name, address, phone, menu_public, feedback_enabled, price_note, last_sync_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
       )
-      .bind(tenantRowId, slug, name || null, clean(o.address, 200) || null, clean(o.phone, 40) || null, o.menuPublic ? 1 : 0, o.feedbackEnabled ? 1 : 0)
+      .bind(tenantRowId, slug, name || null, clean(o.address, 200) || null, clean(o.phone, 40) || null, o.menuPublic ? 1 : 0, o.feedbackEnabled ? 1 : 0, clean(o.priceNote, 120) || null)
       .run();
     return slug;
   }
   await db
     .prepare(
       `UPDATE cloud_outlets SET name = COALESCE(?, name), address = COALESCE(?, address), phone = COALESCE(?, phone),
-         menu_public = ?, feedback_enabled = ?, last_sync_at = datetime('now'), updated_at = datetime('now') WHERE tenant_id = ?`
+         menu_public = ?, feedback_enabled = ?, price_note = COALESCE(?, price_note), last_sync_at = datetime('now'), updated_at = datetime('now')
+       WHERE tenant_id = ?`
     )
-    .bind(name || null, clean(o.address, 200) || null, clean(o.phone, 40) || null, o.menuPublic ? 1 : 0, o.feedbackEnabled ? 1 : 0, tenantRowId)
+    .bind(name || null, clean(o.address, 200) || null, clean(o.phone, 40) || null, o.menuPublic ? 1 : 0, o.feedbackEnabled ? 1 : 0, clean(o.priceNote, 120) || null, tenantRowId)
     .run();
   return existing.slug;
 }
@@ -295,10 +296,18 @@ export async function ownerLogin(env: CloudEnv, body: Record<string, any>, dbs: 
   if (!email || !password) throw new CloudError("Enter your email and password.");
   const outlets: OwnerSession["outlets"] = [];
   for (const [product, db] of dbs) {
-    const rows = await db
-      .prepare("SELECT tenant_id, owner_password_hash FROM cloud_outlets WHERE owner_email = ? AND owner_password_hash IS NOT NULL")
-      .bind(email)
-      .all<{ tenant_id: number; owner_password_hash: string }>();
+    // One edition database being unavailable (or missing a migration) must
+    // not lock owners of every other edition out.
+    let rows: { results?: Array<{ tenant_id: number; owner_password_hash: string }> };
+    try {
+      rows = await db
+        .prepare("SELECT tenant_id, owner_password_hash FROM cloud_outlets WHERE owner_email = ? AND owner_password_hash IS NOT NULL")
+        .bind(email)
+        .all<{ tenant_id: number; owner_password_hash: string }>();
+    } catch (err) {
+      console.error(`owner login: skipping ${product}:`, err);
+      continue;
+    }
     for (const r of rows.results || []) {
       if (await verify(password, r.owner_password_hash)) outlets.push({ p: product, t: r.tenant_id });
     }
@@ -368,9 +377,13 @@ export async function ownerOverview(env: CloudEnv, token: string, params: URLSea
 // ─── public pages ────────────────────────────────────────────────────────────
 
 async function findOutlet(slug: string, dbs: Array<[string, D1Database]>) {
-  for (const [, db] of dbs) {
-    const o = await db.prepare("SELECT * FROM cloud_outlets WHERE slug = ?").bind(slug).first<Record<string, any>>();
-    if (o) return { db, outlet: o };
+  for (const [product, db] of dbs) {
+    try {
+      const o = await db.prepare("SELECT * FROM cloud_outlets WHERE slug = ?").bind(slug).first<Record<string, any>>();
+      if (o) return { db, outlet: o };
+    } catch (err) {
+      console.error(`outlet lookup: skipping ${product}:`, err);
+    }
   }
   return null;
 }

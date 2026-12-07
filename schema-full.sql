@@ -184,6 +184,7 @@ CREATE TABLE IF NOT EXISTS cloud_outlets (
     owner_password_hash TEXT,
     menu_public INTEGER NOT NULL DEFAULT 0,
     feedback_enabled INTEGER NOT NULL DEFAULT 0,
+    price_note TEXT,
     last_sync_at TEXT,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
