@@ -5,7 +5,7 @@ import { makeEnv, seedKey, seedRelease, seedDownloadKey, post, get, tenantPayloa
 const KEY = 'ABCDE-FGHIJ-KLMNO-PQRST-UVWXY';
 
 describe('customer onboarding — activation', () => {
-  it('activates a valid key: creates tenant, admin, device, and year-1 maintenance', async () => {
+  it('activates a valid key: creates tenant, admin, device, and the subscription on the key', async () => {
     const { env, restaurant } = makeEnv();
     seedKey(restaurant, KEY);
 
@@ -19,11 +19,11 @@ describe('customer onboarding — activation', () => {
     const key = restaurant.prepare('SELECT status FROM activation_keys WHERE key_code = ?').get(KEY);
     expect(key.status).toBe('used');
 
-    // A 1-year maintenance subscription was granted (year one included).
+    // The subscription the key was sold with starts (default: monthly).
     const tenant = restaurant.prepare("SELECT id FROM tenants WHERE tenant_id = 'tenant-restaurant-1'").get();
     const sub = restaurant.prepare('SELECT status, plan_name FROM tenant_subscriptions WHERE tenant_id = ?').get(tenant.id);
     expect(sub.status).toBe('active');
-    expect(sub.plan_name).toBe('maintenance-annual');
+    expect(sub.plan_name).toBe('monthly');
   });
 
   it('rejects a malformed activation key (400)', async () => {
@@ -108,7 +108,7 @@ describe('editions are isolated', () => {
 });
 
 describe('subscription-status', () => {
-  it('reports the included first-year maintenance with remaining days', async () => {
+  it('reports the subscription the key started, with remaining days', async () => {
     const { env, restaurant } = makeEnv();
     seedKey(restaurant, KEY);
     await post(worker, env, 'initialize-tenant', tenantPayload('restaurant', KEY));
@@ -119,7 +119,8 @@ describe('subscription-status', () => {
     });
     expect(status).toBe(200);
     expect(body.subscription.status).toBe('active');
-    expect(body.subscription.remainingDays).toBeGreaterThan(360);
+    expect(body.subscription.remainingDays).toBeGreaterThanOrEqual(29);
+    expect(body.subscription.remainingDays).toBeLessThanOrEqual(30);
   });
 });
 
@@ -128,7 +129,7 @@ async function activate(env: any, db: any, product = 'restaurant') {
   await post(worker, env, 'initialize-tenant', tenantPayload(product, KEY));
 }
 
-describe('check-update — lifetime access + maintenance-gated updates', () => {
+describe('check-update — subscription-gated updates', () => {
   it('reports no update when none is configured (app still works)', async () => {
     const { env, restaurant } = makeEnv();
     await activate(env, restaurant);

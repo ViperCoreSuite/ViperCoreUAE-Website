@@ -8,3 +8,11 @@ worker/.wrangler/
 next-env.d.ts
 tsconfig.tsbuildinfo
 out/
+
+# Licence signing keys: the private key must never be committed
+.license-keys/
+worker/.license-keys/
+
+# Local Worker secrets for wrangler dev
+worker/.dev.vars
+.dev.vars

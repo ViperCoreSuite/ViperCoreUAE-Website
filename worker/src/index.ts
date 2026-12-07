@@ -7,7 +7,10 @@
  *   POST /check-update
  *   POST /subscription-status
  *   POST /admin-reset-password-self
+ *   POST /license-lease        (signed licence lease; see src/license.ts)
  */
+
+import { issueLease, parseLeaseRequest } from "./license";
 
 interface Env {
   /**
@@ -47,6 +50,13 @@ interface Env {
    * downloads still work), so in-app auto-update requires it to be configured.
    */
   DOWNLOAD_TOKEN_SECRET?: string;
+  /**
+   * Ed25519 private key (PKCS#8, base64) that signs licence leases. The matching
+   * public key ships inside the POS app. Set with `wrangler secret put
+   * LICENSE_SIGNING_KEY` (see scripts/gen-license-keys.mjs). If unset,
+   * /license-lease answers 503 and tills keep their current lease.
+   */
+  LICENSE_SIGNING_KEY?: string;
 }
 
 /** The four shippable editions, used when a lookup must scan every DB. */
@@ -195,6 +205,9 @@ async function initializeTenant(db: D1Database, body: Record<string, unknown>, c
   const appVersion = String(body.appVersion || "").trim() || "unknown";
   const platform = String(body.platform || "").trim() || "unknown";
   const arch = String(body.arch || "").trim() || "unknown";
+  const machineFingerprint = /^[0-9a-f]{64}$/.test(String(body.machineFingerprint || "").trim().toLowerCase())
+    ? String(body.machineFingerprint).trim().toLowerCase()
+    : null;
   const masterPin = String(body.masterPin || "").trim();
   const adminName = String(body.adminName || "").trim();
   const adminUsername = String(body.adminUsername || "").trim().toLowerCase();
@@ -218,9 +231,13 @@ async function initializeTenant(db: D1Database, body: Record<string, unknown>, c
 
   // Reserve activation key
   const keyResult = await db
-    .prepare("UPDATE activation_keys SET status = 'reserved', assigned_at = datetime('now') WHERE key_code = ? AND status = 'available' RETURNING id, key_code")
+    .prepare(
+      `UPDATE activation_keys SET status = 'reserved', assigned_at = datetime('now')
+       WHERE key_code = ? AND status = 'available'
+       RETURNING id, key_code, plan_name, period_days, max_devices`
+    )
     .bind(activationKey)
-    .first<{ id: number; key_code: string }>();
+    .first<{ id: number; key_code: string; plan_name: string | null; period_days: number | null; max_devices: number | null }>();
 
   if (!keyResult) {
     // Idempotent retry: the worker may have activated successfully while the app's
@@ -290,24 +307,32 @@ async function initializeTenant(db: D1Database, body: Record<string, unknown>, c
   // Register device
   await db
     .prepare(
-      `INSERT INTO tenant_devices (tenant_id, app_instance_id, platform, arch, app_version, status, first_registered_at, last_seen_at)
-       VALUES (?, ?, ?, ?, ?, 'active', datetime('now'), datetime('now'))
+      `INSERT INTO tenant_devices (tenant_id, app_instance_id, machine_fingerprint_hash, platform, arch, app_version, status, first_registered_at, last_seen_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'active', datetime('now'), datetime('now'))
        ON CONFLICT(tenant_id, app_instance_id) DO UPDATE SET
-         last_seen_at = datetime('now'), app_version = excluded.app_version, status = 'active'`
+         last_seen_at = datetime('now'), app_version = excluded.app_version, status = 'active',
+         machine_fingerprint_hash = COALESCE(excluded.machine_fingerprint_hash, machine_fingerprint_hash)`
     )
-    .bind(tenantResult.id, appInstanceId, platform, arch, appVersion)
+    .bind(tenantResult.id, appInstanceId, machineFingerprint, platform, arch, appVersion)
     .run();
 
-  // Grant the first year of maintenance/updates, which is included with the
-  // one-time lifetime purchase. After it expires the app keeps working forever
-  // (lifetime access); only new updates require renewal (AED 200/year).
+  // Start the subscription the activation key was sold with. ViperCore is
+  // subscription-only: the key carries its plan, the paid period in days and
+  // how many tills may run on it. Renewals extend expires_at (see
+  // ViperCoreSuite/docs/LICENSING.md); once the period plus grace runs out, every till's
+  // licence lease lapses and the POS drops to read-only.
+  const planName = String(keyResult.plan_name || "monthly");
+  const periodDays = Math.max(1, Math.min(3660, Number(keyResult.period_days) || 30));
+  const maxDevices = Math.max(1, Math.min(100, Number(keyResult.max_devices) || 1));
   await db
     .prepare(
-      `INSERT INTO tenant_subscriptions (tenant_id, plan_name, status, starts_at, expires_at, notes)
-       VALUES (?, 'maintenance-annual', 'active', datetime('now'), datetime('now', '+1 year'), 'First year of maintenance included with lifetime purchase')
-       ON CONFLICT(tenant_id) DO UPDATE SET plan_name = 'maintenance-annual', status = 'active', starts_at = datetime('now'), expires_at = datetime('now', '+1 year')`
+      `INSERT INTO tenant_subscriptions (tenant_id, plan_name, status, starts_at, expires_at, max_devices, notes)
+       VALUES (?, ?, 'active', datetime('now'), datetime('now', ?), ?, 'Started by activation key')
+       ON CONFLICT(tenant_id) DO UPDATE SET plan_name = excluded.plan_name, status = 'active',
+         starts_at = excluded.starts_at, expires_at = excluded.expires_at, max_devices = excluded.max_devices,
+         updated_at = datetime('now')`
     )
-    .bind(tenantResult.id)
+    .bind(tenantResult.id, planName, `+${periodDays} days`, maxDevices)
     .run();
 
   // Finalize activation key
@@ -842,7 +867,7 @@ async function subscriptionStatus(db: D1Database, body: Record<string, unknown>,
     return json({
       success: true,
       subscription: null,
-      message: "No subscription (free tier)",
+      message: "No active subscription",
     }, 200, cors);
   }
 
@@ -1028,6 +1053,15 @@ export default {
           return await subscriptionStatus(db, body, cors);
         case "admin-reset-password-self":
           return await adminResetPasswordSelf(db, body, cors);
+        case "license-lease": {
+          if (!env.LICENSE_SIGNING_KEY) {
+            return json({ success: false, message: "Licensing is not configured" }, 503, cors);
+          }
+          const req = parseLeaseRequest(product, body);
+          if (typeof req === "string") return json({ success: false, message: req }, 400, cors);
+          const { payload, token } = await issueLease(db, req, env.LICENSE_SIGNING_KEY);
+          return json({ success: true, state: payload.state, lease: token }, 200, cors);
+        }
         default:
           return json({ success: false, message: "Not found" }, 404, cors);
       }

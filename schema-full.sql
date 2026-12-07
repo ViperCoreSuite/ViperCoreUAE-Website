@@ -11,6 +11,10 @@ CREATE TABLE IF NOT EXISTS activation_keys (
     assigned_at TEXT,
     used_tenant_id INTEGER,
     used_at TEXT,
+    -- The subscription this key starts (see worker/migrations/0004_license_lease.sql).
+    plan_name TEXT NOT NULL DEFAULT 'monthly',
+    period_days INTEGER NOT NULL DEFAULT 30,
+    max_devices INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -103,6 +107,7 @@ CREATE TABLE IF NOT EXISTS tenant_devices (
 );
 
 CREATE INDEX IF NOT EXISTS idx_tenant_devices_tenant ON tenant_devices (tenant_id);
+CREATE INDEX IF NOT EXISTS idx_tenant_devices_fingerprint ON tenant_devices (tenant_id, machine_fingerprint_hash);
 
 -- Tenant subscriptions
 CREATE TABLE IF NOT EXISTS tenant_subscriptions (
@@ -114,6 +119,8 @@ CREATE TABLE IF NOT EXISTS tenant_subscriptions (
     starts_at TEXT,
     expires_at TEXT,
     grace_until TEXT,
+    -- How many tills may hold a licence lease at once.
+    max_devices INTEGER NOT NULL DEFAULT 1,
     notes TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
