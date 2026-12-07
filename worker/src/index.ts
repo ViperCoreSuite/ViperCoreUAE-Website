@@ -9,12 +9,14 @@
  *   POST /admin-reset-password-self
  *   POST /license-lease        (signed licence lease; see src/license.ts)
  *   POST /billing/start | /billing/confirm | /billing/razorpay-webhook  (src/billing.ts)
+ *   Cloud add-ons: /cloud/*, /owner, /m/:slug, /f/:slug  (src/cloud.ts)
  */
 
 import { issueLease, parseLeaseRequest } from "./license";
 import { BillingError, confirmBilling, handleWebhook, linkBillingOnActivation, startBilling, type BillingEnv } from "./billing";
+import { CloudError, type CloudEnv, feedbackForm, ownerDashboard, ownerLogin, ownerOverview, publicMenu, setOwnerCredentials, submitFeedback, syncCloud, syncMenu } from "./cloud";
 
-interface Env extends BillingEnv {
+interface Env extends BillingEnv, CloudEnv {
   /**
    * Per-edition D1 databases. Restaurant and Retail — each shipped separately
    * for the UAE and India markets — are separate products with their own
@@ -71,6 +73,11 @@ function selectDb(env: Env, product: string): D1Database | null {
   if (product === "india-restaurant") return env.DB_INDIA_RESTAURANT || null;
   if (product === "india-retail") return env.DB_INDIA_RETAIL || null;
   return null;
+}
+
+/** Every configured edition database, for lookups that span editions. */
+function allDbs(env: Env): Array<[string, D1Database]> {
+  return PRODUCTS.map((p) => [p, selectDb(env, p)] as [string, D1Database | null]).filter((e): e is [string, D1Database] => Boolean(e[1]));
 }
 
 /** Route to the correct edition's R2 bucket by product. */
@@ -998,6 +1005,13 @@ export default {
     if (request.method === "GET") {
       try {
         if (path === "latest-release") return await latestRelease(env, url, cors);
+        if (path === "owner") return ownerDashboard();
+        if (path === "owner/api/overview") {
+          const bearer = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+          return json(await ownerOverview(env, bearer, url.searchParams, (p) => selectDb(env, p)), 200, cors);
+        }
+        if (path.startsWith("m/")) return await publicMenu(decodeURIComponent(path.slice(2)), allDbs(env));
+        if (path.startsWith("f/")) return await feedbackForm(decodeURIComponent(path.slice(2)), url, allDbs(env));
         if (path.startsWith("download/")) {
           const rest = path.slice("download/".length);
           const slash = rest.indexOf("/");
@@ -1007,6 +1021,7 @@ export default {
         }
         return json({ success: false, message: "Not found" }, 404, cors);
       } catch (error: unknown) {
+        if (error instanceof CloudError) return json({ success: false, message: error.message }, error.status, cors);
         console.error("Unhandled worker error (GET):", error);
         return json({ success: false, message: "Internal error" }, 500, cors);
       }
@@ -1014,6 +1029,15 @@ export default {
 
     if (request.method !== "POST") {
       return json({ success: false, message: "Method not allowed" }, 405, cors);
+    }
+
+    if (path.startsWith("f/")) {
+      try {
+        return await submitFeedback(decodeURIComponent(path.slice(2)), request, allDbs(env));
+      } catch (error: unknown) {
+        console.error("feedback error:", error);
+        return json({ success: false, message: "Internal error" }, 500, cors);
+      }
     }
 
     if (path === "billing/razorpay-webhook") {
@@ -1039,6 +1063,17 @@ export default {
       body = await request.json();
     } catch {
       return json({ success: false, message: "Invalid JSON body" }, 400, cors);
+    }
+
+    // The owner dashboard spans every outlet (and edition) of one owner.
+    if (path === "owner/login") {
+      try {
+        return json(await ownerLogin(env, body, allDbs(env), verifySecret), 200, cors);
+      } catch (error: unknown) {
+        if (error instanceof CloudError) return json({ success: false, message: error.message }, error.status, cors);
+        console.error("owner login error:", error);
+        return json({ success: false, message: "Internal error" }, 500, cors);
+      }
     }
 
     // verify-download-key derives its edition from the key itself (it scans both
@@ -1077,6 +1112,12 @@ export default {
           return await subscriptionStatus(db, body, cors);
         case "admin-reset-password-self":
           return await adminResetPasswordSelf(db, body, cors);
+        case "cloud/sync":
+          return json(await syncCloud(db, env, product, body, url.origin), 200, cors);
+        case "cloud/menu":
+          return json(await syncMenu(db, env, product, body, url.origin), 200, cors);
+        case "cloud/owner-credentials":
+          return json(await setOwnerCredentials(db, env, product, body, hashSecret, url.origin), 200, cors);
         case "billing/start":
           return json(await startBilling(db, env, product, body), 200, cors);
         case "billing/confirm":
@@ -1094,7 +1135,7 @@ export default {
           return json({ success: false, message: "Not found" }, 404, cors);
       }
     } catch (error: unknown) {
-      if (error instanceof BillingError) {
+      if (error instanceof BillingError || error instanceof CloudError) {
         return json({ success: false, message: error.message }, error.status, cors);
       }
       // Log the real error for operators (visible via `wrangler tail` / the
