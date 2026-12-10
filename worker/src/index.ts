@@ -10,11 +10,14 @@
  *   POST /license-lease        (signed licence lease; see src/license.ts)
  *   POST /billing/start | /billing/confirm | /billing/razorpay-webhook  (src/billing.ts)
  *   Cloud add-ons: /cloud/*, /owner, /m/:slug, /f/:slug  (src/cloud.ts)
+ *   Online orders: /o/:slug, /hooks/orders/:provider/:slug, /cloud/orders/poll, /cloud/tables,
+ *                  /cloud/hook-secret, /owner/api/menu-push  (src/orders.ts)
  */
 
 import { issueLease, parseLeaseRequest } from "./license";
 import { BillingError, confirmBilling, handleWebhook, linkBillingOnActivation, startBilling, type BillingEnv } from "./billing";
 import { getBackup, listBackups, putBackup } from "./backup";
+import { guestOrderPage, guestOrderStatus, ownerMenuPush, placeGuestOrder, pollOrders, receiveHook, setHookSecret, syncTables } from "./orders";
 import { CloudError, type CloudEnv, feedbackForm, ownerDashboard, ownerLogin, ownerOverview, publicMenu, setOwnerCredentials, submitFeedback, syncCloud, syncMenu } from "./cloud";
 
 interface Env extends BillingEnv, CloudEnv {
@@ -1018,7 +1021,15 @@ export default {
           const bearer = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
           return json(await ownerOverview(env, bearer, url.searchParams, (p) => selectDb(env, p)), 200, cors);
         }
-        if (path.startsWith("m/")) return await publicMenu(decodeURIComponent(path.slice(2)), allDbs(env));
+        if (path.startsWith("m/")) return await publicMenu(decodeURIComponent(path.slice(2)), allDbs(env), url);
+        if (path.startsWith("o/")) {
+          // /o/:slug/:id (status page) and /o/:slug/:id/status (JSON the page polls)
+          const [slug = "", id = "", tail = ""] = path.slice(2).split("/").map((x) => decodeURIComponent(x));
+          const key = url.searchParams.get("k") || "";
+          if (tail === "status") return json(await guestOrderStatus(slug, id, key, allDbs(env)), 200, cors);
+          if (!tail) return await guestOrderPage(slug, id, key, allDbs(env));
+          return json({ success: false, message: "Not found" }, 404, cors);
+        }
         if (path.startsWith("f/")) return await feedbackForm(decodeURIComponent(path.slice(2)), url, allDbs(env));
         if (path.startsWith("download/")) {
           const rest = path.slice("download/".length);
@@ -1050,6 +1061,38 @@ export default {
 
     if (request.method !== "POST") {
       return json({ success: false, message: "Method not allowed" }, 405, cors);
+    }
+
+    // Delivery-app webhooks: the raw body is needed for the HMAC check.
+    if (path.startsWith("hooks/orders/")) {
+      try {
+        const [provider = "", slug = ""] = path.slice("hooks/orders/".length).split("/").map((x) => decodeURIComponent(x));
+        const raw = await request.text();
+        const r = await receiveHook(provider, slug, raw, request.headers, allDbs(env));
+        return json(r.body, r.status, cors);
+      } catch (error: unknown) {
+        console.error("order webhook error:", error);
+        return json({ success: false, message: "Internal error" }, 500, cors);
+      }
+    }
+
+    // A guest placing an order from a table QR.
+    if (path.startsWith("o/") && !path.slice(2).includes("/")) {
+      try {
+        if (Number(request.headers.get("Content-Length") || 0) > 32_000) return json({ success: false, message: "Order too large." }, 413, cors);
+        let order: Record<string, unknown> = {};
+        try {
+          order = await request.json();
+        } catch {
+          return json({ success: false, message: "Invalid order." }, 400, cors);
+        }
+        const ip = request.headers.get("CF-Connecting-IP") || "";
+        return json(await placeGuestOrder(decodeURIComponent(path.slice(2)), order, ip, allDbs(env), url.origin), 200, cors);
+      } catch (error: unknown) {
+        if (error instanceof CloudError) return json({ success: false, message: error.message }, error.status, cors);
+        console.error("guest order error:", error);
+        return json({ success: false, message: "Could not place the order. Please try again." }, 500, cors);
+      }
     }
 
     if (path.startsWith("f/")) {
@@ -1084,6 +1127,18 @@ export default {
       body = await request.json();
     } catch {
       return json({ success: false, message: "Invalid JSON body" }, 400, cors);
+    }
+
+    // Central menu for chains: the owner copies one outlet's menu to others.
+    if (path === "owner/api/menu-push") {
+      try {
+        const bearer = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+        return json(await ownerMenuPush(env, bearer, body, (p) => selectDb(env, p)), 200, cors);
+      } catch (error: unknown) {
+        if (error instanceof CloudError) return json({ success: false, message: error.message }, error.status, cors);
+        console.error("menu push error:", error);
+        return json({ success: false, message: "Internal error" }, 500, cors);
+      }
     }
 
     // The owner dashboard spans every outlet (and edition) of one owner.
@@ -1137,6 +1192,12 @@ export default {
           return json(await syncCloud(db, env, product, body, url.origin), 200, cors);
         case "cloud/menu":
           return json(await syncMenu(db, env, product, body, url.origin), 200, cors);
+        case "cloud/tables":
+          return json(await syncTables(db, env, product, body, url.origin), 200, cors);
+        case "cloud/orders/poll":
+          return json(await pollOrders(db, env, product, body), 200, cors);
+        case "cloud/hook-secret":
+          return json(await setHookSecret(db, env, product, body, url.origin), 200, cors);
         case "cloud/owner-credentials":
           return json(await setOwnerCredentials(db, env, product, body, hashSecret, url.origin), 200, cors);
         case "billing/start":

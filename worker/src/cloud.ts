@@ -17,7 +17,7 @@
  * Bulk writes pass one JSON parameter and expand it with json_each, so a sync
  * stays far inside D1's per-query parameter and per-request query limits.
  */
-import { menuPage, feedbackPage, thanksPage, notFoundPage, ownerPage } from "./cloudPages";
+import { menuPage, feedbackPage, thanksPage, notFoundPage, ownerPage, type MenuOrdering } from "./cloudPages";
 
 export interface CloudEnv {
   LICENSE_SIGNING_KEY?: string;
@@ -46,7 +46,7 @@ function b64urlToBytes(s: string): Uint8Array {
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
 }
-function bytesToB64url(bytes: Uint8Array): string {
+export function bytesToB64url(bytes: Uint8Array): string {
   let bin = "";
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -100,7 +100,7 @@ export async function authTill(db: D1Database, env: CloudEnv, product: string, l
 
 // ─── outlet ──────────────────────────────────────────────────────────────────
 
-const clean = (v: unknown, max = 160) => String(v ?? "").trim().slice(0, max);
+export const clean = (v: unknown, max = 160) => String(v ?? "").trim().slice(0, max);
 
 function slugify(name: string) {
   const base = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 28) || "outlet";
@@ -116,20 +116,20 @@ async function upsertOutlet(db: D1Database, tenantRowId: number, outlet: Record<
     const slug = slugify(name || "outlet");
     await db
       .prepare(
-        `INSERT INTO cloud_outlets (tenant_id, slug, name, address, phone, menu_public, feedback_enabled, price_note, last_sync_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+        `INSERT INTO cloud_outlets (tenant_id, slug, name, address, phone, menu_public, feedback_enabled, price_note, ordering_enabled, last_sync_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
       )
-      .bind(tenantRowId, slug, name || null, clean(o.address, 200) || null, clean(o.phone, 40) || null, o.menuPublic ? 1 : 0, o.feedbackEnabled ? 1 : 0, clean(o.priceNote, 120) || null)
+      .bind(tenantRowId, slug, name || null, clean(o.address, 200) || null, clean(o.phone, 40) || null, o.menuPublic ? 1 : 0, o.feedbackEnabled ? 1 : 0, clean(o.priceNote, 120) || null, o.orderingEnabled ? 1 : 0)
       .run();
     return slug;
   }
   await db
     .prepare(
       `UPDATE cloud_outlets SET name = COALESCE(?, name), address = COALESCE(?, address), phone = COALESCE(?, phone),
-         menu_public = ?, feedback_enabled = ?, price_note = COALESCE(?, price_note), last_sync_at = datetime('now'), updated_at = datetime('now')
+         menu_public = ?, feedback_enabled = ?, price_note = COALESCE(?, price_note), ordering_enabled = ?, last_sync_at = datetime('now'), updated_at = datetime('now')
        WHERE tenant_id = ?`
     )
-    .bind(name || null, clean(o.address, 200) || null, clean(o.phone, 40) || null, o.menuPublic ? 1 : 0, o.feedbackEnabled ? 1 : 0, clean(o.priceNote, 120) || null, tenantRowId)
+    .bind(name || null, clean(o.address, 200) || null, clean(o.phone, 40) || null, o.menuPublic ? 1 : 0, o.feedbackEnabled ? 1 : 0, clean(o.priceNote, 120) || null, o.orderingEnabled ? 1 : 0, tenantRowId)
     .run();
   return existing.slug;
 }
@@ -205,7 +205,7 @@ export async function syncCloud(db: D1Database, env: CloudEnv, product: string, 
   return { success: true, synced: orderRows.length, slug, till, ...links(origin, slug) };
 }
 
-function links(origin: string, slug: string) {
+export function links(origin: string, slug: string) {
   return { menuUrl: `${origin}/m/${slug}`, feedbackUrl: `${origin}/f/${slug}`, ownerUrl: `${origin}/owner` };
 }
 
@@ -220,6 +220,9 @@ export async function syncMenu(db: D1Database, env: CloudEnv, product: string, b
     price: Number(it.price) || 0,
     veg: it.veg ? 1 : 0,
     available: it.available ? 1 : 0,
+    // Older tills do not send these: treat the item as switched on, tax unknown.
+    isOn: it.isOn === undefined ? 1 : it.isOn ? 1 : 0,
+    taxRate: Number.isFinite(Number(it.taxRate)) && it.taxRate !== null && it.taxRate !== "" ? Number(it.taxRate) : null,
   })).filter((r: any) => Number.isFinite(r.id) && r.name);
   if (Number(body.chunk) === 0) {
     await db.prepare("DELETE FROM cloud_menu_items WHERE tenant_id = ?").bind(tenantRowId).run();
@@ -227,12 +230,14 @@ export async function syncMenu(db: D1Database, env: CloudEnv, product: string, b
   if (rows.length) {
     await db
       .prepare(
-        `INSERT INTO cloud_menu_items (tenant_id, item_id, name, category, category_order, price, veg, available)
+        `INSERT INTO cloud_menu_items (tenant_id, item_id, name, category, category_order, price, veg, available, is_on, tax_rate)
          SELECT ?, json_extract(value, '$.id'), json_extract(value, '$.name'), json_extract(value, '$.category'),
-                json_extract(value, '$.order'), json_extract(value, '$.price'), json_extract(value, '$.veg'), json_extract(value, '$.available')
+                json_extract(value, '$.order'), json_extract(value, '$.price'), json_extract(value, '$.veg'), json_extract(value, '$.available'),
+                json_extract(value, '$.isOn'), json_extract(value, '$.taxRate')
          FROM json_each(?) WHERE true
          ON CONFLICT (tenant_id, item_id) DO UPDATE SET name = excluded.name, category = excluded.category,
-           category_order = excluded.category_order, price = excluded.price, veg = excluded.veg, available = excluded.available`
+           category_order = excluded.category_order, price = excluded.price, veg = excluded.veg, available = excluded.available,
+           is_on = excluded.is_on, tax_rate = excluded.tax_rate`
       )
       .bind(tenantRowId, JSON.stringify(rows))
       .run();
@@ -274,7 +279,7 @@ async function signSession(env: CloudEnv, s: OwnerSession) {
   return `${body}.${bytesToB64url(sig)}`;
 }
 
-async function readSession(env: CloudEnv, token: string): Promise<OwnerSession> {
+export async function readSession(env: CloudEnv, token: string): Promise<OwnerSession> {
   const [body, sig] = String(token || "").split(".");
   if (!body || !sig) throw new CloudError("Please sign in.", 401);
   const key = await sessionKey(env);
@@ -325,7 +330,7 @@ export async function ownerOverview(env: CloudEnv, token: string, params: URLSea
   const from = isoDate(new Date(Date.parse(`${today}T00:00:00Z`) - (days - 1) * 86_400_000));
   const yesterday = isoDate(new Date(Date.parse(`${today}T00:00:00Z`) - 86_400_000));
   const out = [];
-  for (const { p, t } of s.outlets) {
+  for (const [ref, { p, t }] of s.outlets.entries()) {
     const db = dbFor(p);
     if (!db) continue;
     const outlet = await db.prepare("SELECT slug, name, address, last_sync_at, menu_public, feedback_enabled FROM cloud_outlets WHERE tenant_id = ?").bind(t).first<Record<string, any>>();
@@ -362,6 +367,8 @@ export async function ownerOverview(env: CloudEnv, token: string, params: URLSea
       .all<Record<string, any>>();
     const todayRow = (series.results || []).find((r) => r.date === today) || { sales: 0, bills: 0, tax: 0 };
     out.push({
+      ref,
+      product: p,
       outlet: { name: outlet.name, address: outlet.address, slug: outlet.slug, lastSyncAt: outlet.last_sync_at, menuPublic: !!outlet.menu_public, feedbackEnabled: !!outlet.feedback_enabled },
       today: todayRow,
       yesterday: yest,
@@ -376,7 +383,7 @@ export async function ownerOverview(env: CloudEnv, token: string, params: URLSea
 
 // ─── public pages ────────────────────────────────────────────────────────────
 
-async function findOutlet(slug: string, dbs: Array<[string, D1Database]>) {
+export async function findOutlet(slug: string, dbs: Array<[string, D1Database]>) {
   for (const [product, db] of dbs) {
     try {
       const o = await db.prepare("SELECT * FROM cloud_outlets WHERE slug = ?").bind(slug).first<Record<string, any>>();
@@ -388,17 +395,26 @@ async function findOutlet(slug: string, dbs: Array<[string, D1Database]>) {
   return null;
 }
 
-const html = (body: string, status = 200) =>
+export const html = (body: string, status = 200) =>
   new Response(body, { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
 
-export async function publicMenu(slug: string, dbs: Array<[string, D1Database]>) {
+/** The online menu; `?t=<table token>` opens it in ordering mode (src/orders.ts). */
+export async function publicMenu(slug: string, dbs: Array<[string, D1Database]>, url?: URL) {
   const found = await findOutlet(slug, dbs);
   if (!found || !found.outlet.menu_public) return html(notFoundPage("This menu is not available."), 404);
   const rows = await found.db
-    .prepare("SELECT name, category, price, veg, available FROM cloud_menu_items WHERE tenant_id = ? ORDER BY category_order, category, name")
+    .prepare("SELECT item_id, name, category, price, veg, available FROM cloud_menu_items WHERE tenant_id = ? ORDER BY category_order, category, name")
     .bind(found.outlet.tenant_id)
     .all<Record<string, any>>();
-  return html(menuPage(found.outlet, rows.results || []));
+  const token = clean(url?.searchParams.get("t"), 40);
+  let ordering: MenuOrdering = null;
+  if (token) {
+    const table = found.outlet.ordering_enabled
+      ? await found.db.prepare("SELECT label FROM cloud_tables WHERE tenant_id = ? AND token = ?").bind(found.outlet.tenant_id, token).first<{ label: string }>()
+      : null;
+    ordering = table ? { slug: String(found.outlet.slug), token, tableLabel: table.label } : { closed: true };
+  }
+  return html(menuPage(found.outlet, rows.results || [], ordering));
 }
 
 export async function feedbackForm(slug: string, url: URL, dbs: Array<[string, D1Database]>) {
