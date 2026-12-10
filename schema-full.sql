@@ -232,6 +232,8 @@ CREATE TABLE IF NOT EXISTS cloud_menu_items (
     available INTEGER NOT NULL DEFAULT 1,
     is_on INTEGER NOT NULL DEFAULT 1,
     tax_rate NUMERIC,
+    is_addon INTEGER NOT NULL DEFAULT 0,
+    options TEXT,
     PRIMARY KEY (tenant_id, item_id)
 );
 

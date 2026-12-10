@@ -159,6 +159,71 @@ describe('guest orders', () => {
   });
 });
 
+describe('add-ons', () => {
+  const WITH_ADDONS = [
+    { id: 10, name: 'Margherita', category: 'Pizza', categoryOrder: 1, price: 250, veg: true, available: true, isOn: true, taxRate: 5,
+      options: [{ name: 'Toppings', min: 0, max: 2, ids: [20, 21, 22] }, { name: 'Crust', min: 1, max: 1, ids: [23, 24] }] },
+    { id: 11, name: 'Garlic Bread', category: 'Sides', categoryOrder: 2, price: 120, veg: true, available: true, isOn: true, taxRate: 5 },
+    { id: 20, name: 'Olives', category: 'Add-ons', categoryOrder: 9, price: 30, veg: true, available: true, isOn: true, taxRate: 5, addon: true },
+    { id: 21, name: 'Jalapeno', category: 'Add-ons', categoryOrder: 9, price: 30, veg: true, available: true, isOn: true, taxRate: 5, addon: true },
+    { id: 22, name: 'Extra cheese', category: 'Add-ons', categoryOrder: 9, price: 40, veg: true, available: false, isOn: true, taxRate: 5, addon: true },
+    { id: 23, name: 'Thin crust', category: 'Add-ons', categoryOrder: 9, price: 0, veg: true, available: true, isOn: true, taxRate: 5, addon: true },
+    { id: 24, name: 'Cheese burst', category: 'Add-ons', categoryOrder: 9, price: 60, veg: true, available: true, isOn: true, taxRate: 5, addon: true },
+  ];
+  const setup = async () => {
+    const ctx = await till();
+    await ctx.call('cloud/menu', { chunk: 0, items: WITH_ADDONS });
+    return ctx;
+  };
+
+  it('lists add-ons under their item, never as rows of their own', async () => {
+    const ctx = await setup();
+    const plain = (await get(worker, ctx.env, `m/${ctx.slug}`)).body as string;
+    expect(plain).toContain('Toppings: Olives +₹30.00, Jalapeno +₹30.00');
+    expect(plain).toContain('Crust: Thin crust, Cheese burst +₹60.00');
+    expect(plain).not.toContain('Extra cheese'); // not available right now
+    expect(plain).not.toContain('<h2>Add-ons</h2>');
+    const ordering = (await get(worker, ctx.env, `m/${ctx.slug}?t=${ctx.tokenOf(1)}`)).body as string;
+    expect(ordering).toContain('data-id="10"');
+    expect(ordering).toContain('data-opts=');
+    expect(ordering).not.toContain('data-id="20"');
+  });
+
+  it('prices an item with its add-ons and merges the lines for the till', async () => {
+    const ctx = await setup();
+    const res = await order(ctx, { items: [{ id: 10, qty: 2, addons: [20, 24] }, { id: 10, qty: 1, addons: [23] }, { id: 11, qty: 1 }] });
+    expect(res.body.success).toBe(true);
+    const row = ctx.db.prepare('SELECT items, total FROM online_orders').get() as any;
+    expect(JSON.parse(row.items)).toEqual([
+      { itemId: 10, name: 'Margherita', qty: 3, price: 250 },
+      { itemId: 20, name: '+ Olives', qty: 2, price: 30 },
+      { itemId: 24, name: '+ Cheese burst', qty: 2, price: 60 },
+      { itemId: 23, name: '+ Thin crust', qty: 1, price: 0 },
+      { itemId: 11, name: 'Garlic Bread', qty: 1, price: 120 },
+    ]);
+    expect(row.total).toBe(3 * 250 + 2 * 30 + 2 * 60 + 120);
+  });
+
+  it('refuses add-ons that do not belong, are missing, or break the group rules', async () => {
+    const ctx = await setup();
+    const bad = async (items: unknown[]) => (await order(ctx, { items })).body.message as string;
+    expect(await bad([{ id: 10, qty: 1 }])).toMatch(/Choose one from Crust for Margherita/);
+    expect(await bad([{ id: 10, qty: 1, addons: [23, 24] }])).toMatch(/Choose only one from Crust/);
+    expect(await bad([{ id: 10, qty: 1, addons: [23, 20, 21, 22] }])).toMatch(/Extra cheese is not available/);
+    expect(await bad([{ id: 11, qty: 1, addons: [20] }])).toMatch(/no longer on the menu/); // not Garlic Bread's add-on
+    expect(await bad([{ id: 20, qty: 1 }])).toMatch(/no longer on the menu/); // an add-on on its own
+    expect(await bad([{ id: 10, qty: 1, addons: [23, 11] }])).toMatch(/no longer on the menu/); // an item passed as an add-on
+    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM online_orders').get()).toEqual({ n: 0 });
+  });
+
+  it('a menu copied to another outlet leaves add-ons out', async () => {
+    const ctx = await setup();
+    const kept = ctx.db.prepare('SELECT COUNT(*) AS n FROM cloud_menu_items WHERE is_addon = 0').get() as any;
+    const all = ctx.db.prepare('SELECT COUNT(*) AS n FROM cloud_menu_items').get() as any;
+    expect([kept.n, all.n]).toEqual([2, 7]);
+  });
+});
+
 describe('till poll', () => {
   it('hands each order to one till once, takes status changes back, and the guest sees them', async () => {
     const ctx = await till();

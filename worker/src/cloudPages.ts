@@ -1,3 +1,4 @@
+import { readOptions } from "./menuOptions";
 /**
  * Server-rendered pages for the cloud add-ons. They wear the POS's own
  * language (creamCharcoal): cream paper, charcoal ink, hairlines, status colour
@@ -48,8 +49,21 @@ export type MenuOrdering = { slug: string; token: string; tableLabel: string } |
  */
 export function menuPage(outlet: Record<string, any>, items: Array<Record<string, any>>, ordering: MenuOrdering = null) {
   const canOrder = Boolean(ordering && "token" in ordering);
+  // Add-ons (Extra cheese) are not rows of their own: each is listed under
+  // the items it goes on, from that item's add-on groups.
+  const addons = new Map<number, Record<string, any>>();
+  for (const it of items) if (it.is_addon) addons.set(Number(it.item_id), it);
+  const optionsOf = (it: Record<string, any>) => readOptions(it.options)
+    .map((g) => ({
+      n: g.name,
+      min: g.min,
+      max: g.max,
+      o: g.ids.map((id) => addons.get(id)).filter((a) => a && a.available).map((a) => ({ i: Number(a!.item_id), n: String(a!.name), p: Number(a!.price) || 0 })),
+    }))
+    .filter((g) => g.o.length > 0);
   const groups = new Map<string, Array<Record<string, any>>>();
   for (const it of items) {
+    if (it.is_addon) continue;
     const k = it.category || "Menu";
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k)!.push(it);
@@ -58,9 +72,13 @@ export function menuPage(outlet: Record<string, any>, items: Array<Record<string
     <h2>${esc(cat)}</h2>
     ${list.map((it) => {
       const orderable = canOrder && it.available && Number.isFinite(Number(it.item_id));
+      const opts = it.available ? optionsOf(it) : [];
+      const extras = opts.length
+        ? `<span class="muted small extras">${esc(opts.map((g) => `${g.n}: ${g.o.map((o) => `${o.n}${o.p ? ` +${inr(o.p)}` : ""}`).join(", ")}`).join(" · "))}</span>`
+        : "";
       return `
-      <div class="row${it.available ? "" : " off"}"${orderable ? ` data-id="${Number(it.item_id)}" data-name="${esc(it.name)}" data-price="${Number(it.price) || 0}"` : ""}>
-        <span><span class="dot" style="background:${it.veg ? "var(--ok)" : "var(--err)"}" title="${it.veg ? "Veg" : "Non-veg"}" aria-label="${it.veg ? "Veg" : "Non-veg"}"></span>${esc(it.name)}</span>
+      <div class="row${it.available ? "" : " off"}"${orderable ? ` data-id="${Number(it.item_id)}" data-name="${esc(it.name)}" data-price="${Number(it.price) || 0}"${opts.length ? ` data-opts="${esc(JSON.stringify(opts))}"` : ""}` : ""}>
+        <span><span class="dot" style="background:${it.veg ? "var(--ok)" : "var(--err)"}" title="${it.veg ? "Veg" : "Non-veg"}" aria-label="${it.veg ? "Veg" : "Non-veg"}"></span>${esc(it.name)}${extras}</span>
         <span class="end"><span class="num">${it.available ? inr(it.price) : "Sold out"}</span>${orderable ? `<span class="q"></span>` : ""}</span>
       </div>`;
     }).join("")}`).join("");
@@ -68,7 +86,7 @@ export function menuPage(outlet: Record<string, any>, items: Array<Record<string
   let intro = `<p class="muted small">Live from the counter. ${esc(outlet.price_note || "Prices as charged at the counter.")}</p>`;
   let tail = "";
   let script = "";
-  let css = `.off{color:var(--muted)}.end{display:inline-flex;align-items:center;gap:.75rem;flex-shrink:0}`;
+  let css = `.off{color:var(--muted)}.end{display:inline-flex;align-items:center;gap:.75rem;flex-shrink:0}.extras{display:block;margin:.15rem 0 0 1.1rem}`;
   if (ordering && "closed" in ordering) {
     intro += `<p class="small" style="margin-top:.75rem">Ordering from the table is not available right now. Please order with the staff.</p>`;
   }
@@ -96,6 +114,12 @@ export function menuPage(outlet: Record<string, any>, items: Array<Record<string
      .q{display:inline-flex;align-items:center;gap:.25rem}
      .bar{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.75rem max(1.25rem,calc((100vw - 44rem)/2 + 1.25rem));background:var(--bg);border-top:1px solid var(--rule)}
      .acts{display:flex;gap:.75rem;flex-wrap:wrap;margin-top:1.25rem}
+     .opt{padding:.25rem 0 1rem;border-bottom:1px solid var(--rule)}
+     .opt h3{font-size:.9rem;margin:.75rem 0 .4rem}
+     .opt .ch{display:flex;flex-wrap:wrap;gap:.5rem}
+     .opt .ch button{min-height:44px;padding:0 .9rem;background:transparent;color:var(--ink);border:1px solid var(--rule);font-weight:500}
+     .opt .ch button[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+     .sub{display:block;color:var(--muted);font-size:.875rem}
      main{padding-bottom:6rem}`;
     script = ORDER_SCRIPT;
   }
@@ -115,26 +139,51 @@ export function menuPage(outlet: Record<string, any>, items: Array<Record<string
 // sessionStorage so a reload does not lose it. Every price shown here is
 // re-checked by the server against the synced menu.
 const ORDER_SCRIPT = `
-const $=(s)=>document.querySelector(s);const ord=$('#ord');const slug=ord.dataset.slug,t=ord.dataset.t;const KEY='vc_cart_'+slug+'_'+t;
+const $=(s)=>document.querySelector(s);const ord=$('#ord');const slug=ord.dataset.slug,t=ord.dataset.t;const KEY='vc_cart2_'+slug+'_'+t;
 const inr=(n)=>'₹'+Number(n||0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
 const esc=(v)=>String(v??'').replace(/[&<>"']/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const rows=[...document.querySelectorAll('[data-id]')];const info=new Map(rows.map(r=>[r.dataset.id,{name:r.dataset.name,price:Number(r.dataset.price)}]));
-let cart={};try{cart=JSON.parse(sessionStorage.getItem(KEY)||'{}')}catch(e){cart={}}
-for(const k of Object.keys(cart))if(!info.has(k)||!(cart[k]>0))delete cart[k];
+const rows=[...document.querySelectorAll('[data-id]')];
+const info=new Map();const extra=new Map();
+for(const r of rows){let opts=[];try{opts=JSON.parse(r.dataset.opts||'[]')}catch(e){opts=[]}
+ info.set(r.dataset.id,{name:r.dataset.name,price:Number(r.dataset.price),opts});for(const g of opts)for(const o of g.o)extra.set(String(o.i),o)}
+// The cart is a list of lines: an item, the add-ons chosen for it, how many.
+let cart=[];try{cart=JSON.parse(sessionStorage.getItem(KEY)||'[]')}catch(e){cart=[]}
+if(!Array.isArray(cart))cart=[];
+cart=cart.filter((l)=>l&&info.has(String(l.id))&&l.q>0&&Array.isArray(l.a)&&l.a.every((a)=>extra.has(String(a))));
 const save=()=>{try{sessionStorage.setItem(KEY,JSON.stringify(cart))}catch(e){}};
-function control(r){const id=r.dataset.id,q=cart[id]||0,name=esc(r.dataset.name),el=r.querySelector('.q');
+const qtyOf=(id)=>cart.filter((l)=>String(l.id)===String(id)).reduce((n,l)=>n+l.q,0);
+const linePrice=(l)=>info.get(String(l.id)).price+l.a.reduce((s,a)=>s+extra.get(String(a)).p,0);
+function addLine(id,a){const key=a.slice().sort().join(',');const hit=cart.find((l)=>String(l.id)===String(id)&&l.a.slice().sort().join(',')===key);
+ if(qtyOf(id)>=20)return;if(hit)hit.q+=1;else cart.push({id:Number(id),a,q:1})}
+function dropOne(id){for(let i=cart.length-1;i>=0;i--){if(String(cart[i].id)===String(id)){cart[i].q-=1;if(cart[i].q<=0)cart.splice(i,1);return}}}
+function control(r){const id=r.dataset.id,q=qtyOf(id),name=esc(r.dataset.name),el=r.querySelector('.q');
  el.innerHTML=q?'<button type="button" data-d="-1" aria-label="One less '+name+'">−</button><span class="n" aria-live="polite">'+q+'</span><button type="button" data-d="1" aria-label="One more '+name+'">+</button>':'<button type="button" data-d="1" aria-label="Add '+name+'">Add</button>';}
-function totals(){let n=0,s=0;for(const[id,q]of Object.entries(cart)){n+=q;s+=q*info.get(id).price}return{n,s}}
+function totals(){let n=0,s=0;for(const l of cart){n+=l.q;s+=l.q*linePrice(l)}return{n,s}}
 function paint(){rows.forEach(control);const{n,s}=totals();$('#bar').hidden=n===0||!$('#rev').hidden;$('#sum').textContent=n+(n===1?' item · ':' items · ')+inr(s);save()}
-document.addEventListener('click',(e)=>{const b=e.target.closest('.q button');if(!b)return;const id=b.closest('[data-id]').dataset.id;
- cart[id]=Math.max(0,Math.min(20,(cart[id]||0)+Number(b.dataset.d)));if(!cart[id])delete cart[id];paint()});
-function review(){const{s}=totals();$('#lines').innerHTML=Object.entries(cart).map(([id,q])=>{const i=info.get(id);return '<div class="row"><span>'+q+' × '+esc(i.name)+'</span><span class="num">'+inr(q*i.price)+'</span></div>'}).join('');
+// An item with add-ons asks which ones before it is added.
+function choose(r){const old=document.querySelector('.opt');if(old)old.remove();const id=r.dataset.id,it=info.get(id);const picked=new Set();
+ const box=document.createElement('div');box.className='opt';
+ function draw(msg){box.innerHTML=it.opts.map((g,gi)=>'<h3>'+esc(g.n)+' <span class="muted">'+(g.min>0&&g.max===1?'choose one':g.min>0?'choose at least '+g.min:g.max?'up to '+g.max:'optional')+'</span></h3><div class="ch">'+g.o.map((o)=>'<button type="button" data-g="'+gi+'" data-o="'+o.i+'" aria-pressed="'+picked.has(o.i)+'">'+esc(o.n)+(o.p?' +'+inr(o.p):'')+'</button>').join('')+'</div>').join('')
+  +'<p class="small" role="alert" style="color:var(--err);margin-top:.5rem">'+esc(msg||'')+'</p><p class="acts" style="margin-top:.5rem"><button type="button" data-ok="1">Add to order</button><button type="button" class="sec" data-no="1">Cancel</button></p>'}
+ box.addEventListener('click',(e)=>{const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.no){box.remove();return}
+  if(b.dataset.ok){for(const g of it.opts){const n=g.o.filter((o)=>picked.has(o.i)).length;if(n<g.min){draw(g.min===1?'Choose one from '+g.n+'.':'Choose at least '+g.min+' from '+g.n+'.');return}}
+   addLine(id,[...picked]);box.remove();paint();return}
+  const g=it.opts[Number(b.dataset.g)],o=Number(b.dataset.o);
+  if(picked.has(o))picked.delete(o);else{const chosen=g.o.filter((x)=>picked.has(x.i));if(g.max===1)chosen.forEach((x)=>picked.delete(x.i));else if(g.max&&chosen.length>=g.max)return;picked.add(o)}
+  draw('')});
+ draw('');r.after(box);box.querySelector('button').focus()}
+document.addEventListener('click',(e)=>{const b=e.target.closest('.q button');if(!b)return;const r=b.closest('[data-id]');const id=r.dataset.id;
+ if(Number(b.dataset.d)<0)dropOne(id);else if(info.get(id).opts.length)return choose(r);else addLine(id,[]);paint()});
+function review(){const{s}=totals();$('#lines').innerHTML=cart.map((l)=>{const i=info.get(String(l.id));
+  const subs=l.a.map((a)=>'<span class="sub">+ '+esc(extra.get(String(a)).n)+'</span>').join('');
+  return '<div class="row"><span>'+l.q+' × '+esc(i.name)+subs+'</span><span class="num">'+inr(l.q*linePrice(l))+'</span></div>'}).join('');
  $('#tot').textContent=inr(s);$('#menu').hidden=true;$('#rev').hidden=false;$('#bar').hidden=true;window.scrollTo(0,0);$('#on').focus()}
 $('#review').onclick=review;$('#back').onclick=()=>{$('#rev').hidden=true;$('#menu').hidden=false;paint()};
 $('#of').onsubmit=async(e)=>{e.preventDefault();const err=$('#oerr');err.textContent='';const btn=$('#send');btn.disabled=true;btn.textContent='Sending…';
- try{const r=await fetch('/o/'+encodeURIComponent(slug),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({t,items:Object.entries(cart).map(([id,qty])=>({id:Number(id),qty})),name:$('#on').value,phone:$('#op').value,note:$('#onote').value})});
+ try{const r=await fetch('/o/'+encodeURIComponent(slug),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({t,items:cart.map((l)=>({id:l.id,qty:l.q,addons:l.a})),name:$('#on').value,phone:$('#op').value,note:$('#onote').value})});
   const d=await r.json().catch(()=>({}));if(!d.success){err.textContent=d.message||'Could not send the order. Please try again.';return}
-  cart={};save();location.href=d.statusUrl}catch(x){err.textContent='No connection. Please try again.'}finally{btn.disabled=false;btn.textContent='Place order'}};
+  cart=[];save();location.href=d.statusUrl}catch(x){err.textContent='No connection. Please try again.'}finally{btn.disabled=false;btn.textContent='Place order'}};
 paint();`;
 
 /** What the guest sees after ordering; polls the status JSON while the order is open. */

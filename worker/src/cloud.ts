@@ -18,6 +18,8 @@
  * stays far inside D1's per-query parameter and per-request query limits.
  */
 import { menuPage, feedbackPage, thanksPage, notFoundPage, ownerPage, type MenuOrdering } from "./cloudPages";
+import { cleanOptions, readOptions } from "./menuOptions";
+export { cleanOptions, readOptions };
 
 export interface CloudEnv {
   LICENSE_SIGNING_KEY?: string;
@@ -223,6 +225,9 @@ export async function syncMenu(db: D1Database, env: CloudEnv, product: string, b
     // Older tills do not send these: treat the item as switched on, tax unknown.
     isOn: it.isOn === undefined ? 1 : it.isOn ? 1 : 0,
     taxRate: Number.isFinite(Number(it.taxRate)) && it.taxRate !== null && it.taxRate !== "" ? Number(it.taxRate) : null,
+    // Add-ons (Extra cheese) and the add-on groups of an item; see migration 0009.
+    addon: it.addon ? 1 : 0,
+    options: cleanOptions(it.options),
   })).filter((r: any) => Number.isFinite(r.id) && r.name);
   if (Number(body.chunk) === 0) {
     await db.prepare("DELETE FROM cloud_menu_items WHERE tenant_id = ?").bind(tenantRowId).run();
@@ -230,14 +235,14 @@ export async function syncMenu(db: D1Database, env: CloudEnv, product: string, b
   if (rows.length) {
     await db
       .prepare(
-        `INSERT INTO cloud_menu_items (tenant_id, item_id, name, category, category_order, price, veg, available, is_on, tax_rate)
+        `INSERT INTO cloud_menu_items (tenant_id, item_id, name, category, category_order, price, veg, available, is_on, tax_rate, is_addon, options)
          SELECT ?, json_extract(value, '$.id'), json_extract(value, '$.name'), json_extract(value, '$.category'),
                 json_extract(value, '$.order'), json_extract(value, '$.price'), json_extract(value, '$.veg'), json_extract(value, '$.available'),
-                json_extract(value, '$.isOn'), json_extract(value, '$.taxRate')
+                json_extract(value, '$.isOn'), json_extract(value, '$.taxRate'), json_extract(value, '$.addon'), json_extract(value, '$.options')
          FROM json_each(?) WHERE true
          ON CONFLICT (tenant_id, item_id) DO UPDATE SET name = excluded.name, category = excluded.category,
            category_order = excluded.category_order, price = excluded.price, veg = excluded.veg, available = excluded.available,
-           is_on = excluded.is_on, tax_rate = excluded.tax_rate`
+           is_on = excluded.is_on, tax_rate = excluded.tax_rate, is_addon = excluded.is_addon, options = excluded.options`
       )
       .bind(tenantRowId, JSON.stringify(rows))
       .run();
@@ -403,7 +408,7 @@ export async function publicMenu(slug: string, dbs: Array<[string, D1Database]>,
   const found = await findOutlet(slug, dbs);
   if (!found || !found.outlet.menu_public) return html(notFoundPage("This menu is not available."), 404);
   const rows = await found.db
-    .prepare("SELECT item_id, name, category, price, veg, available FROM cloud_menu_items WHERE tenant_id = ? ORDER BY category_order, category, name")
+    .prepare("SELECT item_id, name, category, price, veg, available, is_addon, options FROM cloud_menu_items WHERE tenant_id = ? ORDER BY category_order, category, name")
     .bind(found.outlet.tenant_id)
     .all<Record<string, any>>();
   const token = clean(url?.searchParams.get("t"), 40);

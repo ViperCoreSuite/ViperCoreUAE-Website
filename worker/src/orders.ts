@@ -20,7 +20,7 @@
  * fixed-window counters in `rate_limits`; the till polls instead of holding
  * a socket open.
  */
-import { authTill, bytesToB64url, clean, CloudError, findOutlet, html, readSession, type CloudEnv } from "./cloud";
+import { authTill, bytesToB64url, clean, CloudError, findOutlet, html, readOptions, readSession, type CloudEnv } from "./cloud";
 import { notFoundPage, orderStatusPage } from "./cloudPages";
 import { getProvider, listProviders, ProviderError, safeEqualText } from "./orderProviders";
 
@@ -159,31 +159,56 @@ export async function placeGuestOrder(slug: string, body: Record<string, any>, i
   if (!name) throw new CloudError("Enter your name.");
   if (digits.length < 10 || digits.length > 13) throw new CloudError("Enter a 10-digit mobile number.");
 
-  // Merge repeated lines, then validate against the menu this outlet synced.
-  const wanted = new Map<number, number>();
+  // Each line is an item with the add-ons chosen for it. Lines are checked one
+  // by one against the menu this outlet synced, then merged per item: the
+  // till bills "2 x Margherita" and "2 x + Olives" as two lines.
+  type Line = { id: number; qty: number; addons: number[] };
+  const lines: Line[] = [];
   for (const it of Array.isArray(body.items) ? body.items.slice(0, 100) : []) {
     const id = Math.trunc(Number(it?.id));
     const qty = Math.trunc(Number(it?.qty));
     if (!(id > 0) || !(qty > 0)) continue;
-    wanted.set(id, (wanted.get(id) || 0) + qty);
+    const addons = [...new Set((Array.isArray(it?.addons) ? it.addons.slice(0, 30) : []).map((v: unknown) => Math.trunc(Number(v))).filter((v: number) => v > 0))] as number[];
+    lines.push({ id, qty, addons });
   }
-  if (!wanted.size) throw new CloudError("Add at least one item.");
+  if (!lines.length) throw new CloudError("Add at least one item.");
+  const wanted = new Map<number, number>();
+  for (const l of lines) {
+    wanted.set(l.id, (wanted.get(l.id) || 0) + l.qty);
+    for (const a of l.addons) wanted.set(a, (wanted.get(a) || 0) + l.qty);
+  }
   if (wanted.size > LIMITS.maxLines) throw new CloudError(`At most ${LIMITS.maxLines} different items per order.`);
-  const units = [...wanted.values()].reduce((a, b) => a + b, 0);
-  if ([...wanted.values()].some((q) => q > LIMITS.maxQtyPerLine) || units > LIMITS.maxUnits) {
+  const units = lines.reduce((a, l) => a + l.qty, 0);
+  if (lines.some((l) => l.qty > LIMITS.maxQtyPerLine) || units > LIMITS.maxUnits) {
     throw new CloudError(`That is a large order. Please order up to ${LIMITS.maxUnits} items here, or ask the staff.`);
   }
   const menu = await db
-    .prepare(`SELECT item_id, name, price, available FROM cloud_menu_items WHERE tenant_id = ? AND item_id IN (SELECT value FROM json_each(?))`)
+    .prepare(`SELECT item_id, name, price, available, is_addon, options FROM cloud_menu_items WHERE tenant_id = ? AND item_id IN (SELECT value FROM json_each(?))`)
     .bind(tenant, JSON.stringify([...wanted.keys()]))
-    .all<{ item_id: number; name: string; price: number; available: number }>();
+    .all<{ item_id: number; name: string; price: number; available: number; is_addon: number; options: string | null }>();
   const byId = new Map((menu.results || []).map((r) => [Number(r.item_id), r]));
+  const stale = () => new CloudError("Something in your order is no longer on the menu. Please refresh the page.", 409);
+  for (const l of lines) {
+    const m = byId.get(l.id);
+    // An add-on is only ever ordered with the item it goes on.
+    if (!m || m.is_addon) throw stale();
+    if (!m.available) throw new CloudError(`${m.name} just sold out. Please remove it.`, 409);
+    const groups = readOptions(m.options);
+    for (const a of l.addons) {
+      const extra = byId.get(a);
+      if (!extra || !extra.is_addon || !groups.some((g) => g.ids.includes(a))) throw stale();
+      if (!extra.available) throw new CloudError(`${extra.name} is not available right now. Please remove it.`, 409);
+    }
+    for (const g of groups) {
+      const picked = l.addons.filter((a) => g.ids.includes(a)).length;
+      if (picked < g.min) throw new CloudError(g.min === 1 ? `Choose one from ${g.name} for ${m.name}.` : `Choose at least ${g.min} from ${g.name} for ${m.name}.`);
+      if (g.max && picked > g.max) throw new CloudError(g.max === 1 ? `Choose only one from ${g.name} for ${m.name}.` : `Choose up to ${g.max} from ${g.name} for ${m.name}.`);
+    }
+  }
   const items = [];
   for (const [id, qty] of wanted) {
-    const m = byId.get(id);
-    if (!m) throw new CloudError("Something in your order is no longer on the menu. Please refresh the page.", 409);
-    if (!m.available) throw new CloudError(`${m.name} just sold out. Please remove it.`, 409);
-    items.push({ itemId: id, name: m.name, qty, price: Number(m.price) || 0 });
+    const m = byId.get(id)!;
+    items.push({ itemId: id, name: m.is_addon ? `+ ${m.name}` : m.name, qty, price: Number(m.price) || 0 });
   }
   const total = Math.round(items.reduce((a, i) => a + i.qty * i.price, 0) * 100) / 100;
   if (total > LIMITS.maxAmount) throw new CloudError("That is a large order. Please order it with the staff.");
@@ -461,7 +486,7 @@ export async function ownerMenuPush(env: CloudEnv, token: string, body: Record<s
   const rows = await db
     .prepare(
       `SELECT name, category, category_order AS categoryOrder, price, veg, is_on AS isOn, tax_rate AS taxRate
-       FROM cloud_menu_items WHERE tenant_id = ? ORDER BY category_order, category, name LIMIT ?`
+       FROM cloud_menu_items WHERE tenant_id = ? AND is_addon = 0 ORDER BY category_order, category, name LIMIT ?`
     )
     .bind(from.t, LIMITS.maxSnapshotItems + 1)
     .all<Record<string, any>>();
