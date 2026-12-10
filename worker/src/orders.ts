@@ -146,13 +146,6 @@ export async function placeGuestOrder(slug: string, body: Record<string, any>, i
     : null;
   if (!table) throw new CloudError("This QR code is no longer valid. Please ask the staff for a new one.", 403);
 
-  const ipKey = (await sha256Hex(`${tenant}|${ip || "unknown"}`)).slice(0, 20);
-  const allowed =
-    (await hit(db, `ip:${tenant}:${ipKey}`, LIMITS.ipPer10Min, 600, nowMs)) &&
-    (await hit(db, `tbl:${tenant}:${table.table_id}`, LIMITS.tablePer10Min, 600, nowMs)) &&
-    (await hit(db, `out:${tenant}`, LIMITS.outletPerHour, 3600, nowMs));
-  if (!allowed) throw new CloudError("Too many orders from here in a short time. Please wait a few minutes or ask the staff.", 429);
-
   const name = clean(body.name, 60);
   const phone = clean(body.phone, 20);
   const digits = phone.replace(/\D/g, "");
@@ -187,6 +180,15 @@ export async function placeGuestOrder(slug: string, body: Record<string, any>, i
     .bind(tenant, JSON.stringify([...wanted.keys()]))
     .all<{ item_id: number; name: string; price: number; available: number; is_addon: number; options: string | null }>();
   const byId = new Map((menu.results || []).map((r) => [Number(r.item_id), r]));
+  // Add-ons this outlet can serve now, to tell "choose one" from "none left".
+  const optionIds = [...new Set(lines.flatMap((l) => readOptions(byId.get(l.id)?.options ?? null).flatMap((g) => g.ids)))];
+  const optionRows = optionIds.length
+    ? await db
+        .prepare(`SELECT item_id FROM cloud_menu_items WHERE tenant_id = ? AND is_addon = 1 AND available = 1 AND item_id IN (SELECT value FROM json_each(?))`)
+        .bind(tenant, JSON.stringify(optionIds))
+        .all<{ item_id: number }>()
+    : { results: [] as { item_id: number }[] };
+  const availableAddons = new Set((optionRows.results || []).map((r) => Number(r.item_id)));
   const stale = () => new CloudError("Something in your order is no longer on the menu. Please refresh the page.", 409);
   for (const l of lines) {
     const m = byId.get(l.id);
@@ -194,6 +196,10 @@ export async function placeGuestOrder(slug: string, body: Record<string, any>, i
     if (!m || m.is_addon) throw stale();
     if (!m.available) throw new CloudError(`${m.name} just sold out. Please remove it.`, 409);
     const groups = readOptions(m.options);
+    // A required choice with nothing left to choose from: the item cannot be made.
+    for (const g of groups) {
+      if (g.min > 0 && g.ids.filter((id) => availableAddons.has(id)).length < g.min) throw new CloudError(`${m.name} is not available right now. Please remove it.`, 409);
+    }
     for (const a of l.addons) {
       const extra = byId.get(a);
       if (!extra || !extra.is_addon || !groups.some((g) => g.ids.includes(a))) throw stale();
@@ -212,6 +218,15 @@ export async function placeGuestOrder(slug: string, body: Record<string, any>, i
   }
   const total = Math.round(items.reduce((a, i) => a + i.qty * i.price, 0) * 100) / 100;
   if (total > LIMITS.maxAmount) throw new CloudError("That is a large order. Please order it with the staff.");
+
+  // Counted only now, so a mistyped phone number or a sold-out item does not
+  // use up the guest's allowance.
+  const ipKey = (await sha256Hex(`${tenant}|${ip || "unknown"}`)).slice(0, 20);
+  const allowed =
+    (await hit(db, `ip:${tenant}:${ipKey}`, LIMITS.ipPer10Min, 600, nowMs)) &&
+    (await hit(db, `tbl:${tenant}:${table.table_id}`, LIMITS.tablePer10Min, 600, nowMs)) &&
+    (await hit(db, `out:${tenant}`, LIMITS.outletPerHour, 3600, nowMs));
+  if (!allowed) throw new CloudError("Too many orders from here in a short time. Please wait a few minutes or ask the staff.", 429);
 
   const open = await db
     .prepare("SELECT COUNT(*) AS n FROM online_orders WHERE tenant_id = ? AND table_id = ? AND status = 'pending'")

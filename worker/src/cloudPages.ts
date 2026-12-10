@@ -71,8 +71,11 @@ export function menuPage(outlet: Record<string, any>, items: Array<Record<string
   const sections = [...groups.entries()].map(([cat, list]) => `
     <h2>${esc(cat)}</h2>
     ${list.map((it) => {
-      const orderable = canOrder && it.available && Number.isFinite(Number(it.item_id));
       const opts = it.available ? optionsOf(it) : [];
+      // A required choice (a size, a crust) with nothing left makes the item itself unavailable.
+      const lacking = it.available && readOptions(it.options).some((g) => g.min > 0 && (opts.find((o) => o.n === g.name)?.o.length ?? 0) < g.min);
+      if (lacking) it = { ...it, available: 0 };
+      const orderable = canOrder && it.available && Number.isFinite(Number(it.item_id));
       const extras = opts.length
         ? `<span class="muted small extras">${esc(opts.map((g) => `${g.n}: ${g.o.map((o) => `${o.n}${o.p ? ` +${inr(o.p)}` : ""}`).join(", ")}`).join(" · "))}</span>`
         : "";

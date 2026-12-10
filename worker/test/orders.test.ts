@@ -216,6 +216,22 @@ describe('add-ons', () => {
     expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM online_orders').get()).toEqual({ n: 0 });
   });
 
+  it('an item whose required choice has nothing left is sold out, on the page and at the server', async () => {
+    const ctx = await till();
+    await ctx.call('cloud/menu', { chunk: 0, items: WITH_ADDONS.map((i) => (i.id === 23 || i.id === 24 ? { ...i, available: false } : i)) });
+    const page = (await get(worker, ctx.env, `m/${ctx.slug}?t=${ctx.tokenOf(1)}`)).body as string;
+    expect(page).not.toContain('data-id="10"');
+    expect(page).toContain('data-id="11"');
+    const res = await order(ctx, { items: [{ id: 10, qty: 1 }] });
+    expect(res.body.message).toMatch(/Margherita is not available right now/);
+  });
+
+  it('a mistyped phone number does not use up the guest\'s allowance', async () => {
+    const ctx = await setup();
+    for (let i = 0; i < 8; i += 1) expect((await order(ctx, { phone: '123', items: [{ id: 11, qty: 1 }] }, '10.9.9.9')).body.message).toMatch(/10-digit/);
+    expect((await order(ctx, { items: [{ id: 11, qty: 1 }] }, '10.9.9.9')).body.success).toBe(true);
+  });
+
   it('a menu copied to another outlet leaves add-ons out', async () => {
     const ctx = await setup();
     const kept = ctx.db.prepare('SELECT COUNT(*) AS n FROM cloud_menu_items WHERE is_addon = 0').get() as any;
