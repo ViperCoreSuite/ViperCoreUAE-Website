@@ -58,7 +58,7 @@ async function guestStatus(ctx: Ctx, statusUrl: string) {
 
 describe('status transitions', () => {
   it.each([
-    ['pending', 'accepted', true], ['pending', 'rejected', true], ['pending', 'cancelled', true], ['pending', 'ready', false],
+    ['pending', 'accepted', true], ['pending', 'rejected', true], ['pending', 'cancelled', true], ['pending', 'ready', true], ['pending', 'preparing', true], ['pending', 'completed', true],
     ['accepted', 'preparing', true], ['accepted', 'ready', true], ['preparing', 'accepted', false], ['ready', 'completed', true],
     ['accepted', 'rejected', false], ['accepted', 'cancelled', true], ['completed', 'cancelled', false], ['rejected', 'accepted', false],
     ['ready', 'ready', true], ['pending', 'bogus', false],

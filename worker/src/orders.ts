@@ -48,13 +48,16 @@ const RANK: Record<string, number> = { pending: 0, accepted: 1, preparing: 2, re
 /**
  * Allowed status changes. Repeating the current status is a no-op (so a
  * retried update is harmless); finished orders never change; a pending order
- * is accepted, rejected or cancelled; after that it only moves forward.
+ * is rejected, cancelled or moved forward; after that it only moves forward.
  */
 export function canMove(from: string, to: string): boolean {
   if (!STATUSES.includes(to as OrderStatus)) return false;
   if (from === to) return true;
   if (TERMINAL.has(from)) return false;
-  if (from === "pending") return to === "accepted" || to === "rejected" || to === "cancelled";
+  // The till reports only an order's latest status, so a pending order may
+  // arrive already "preparing" (accepted and started between two polls):
+  // accepting is implied by any later step.
+  if (from === "pending") return to === "rejected" || to === "cancelled" || RANK[to] > RANK[from];
   if (to === "cancelled") return true;
   if (to === "rejected") return false;
   return RANK[to] > RANK[from];
