@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { Fraunces, IBM_Plex_Sans, JetBrains_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import { clsx } from "clsx";
 import "./globals.css";
 /* The hero's live wizard embed (WizardEmbed.tsx). CSS imported here rather
@@ -18,23 +18,25 @@ import "../components/wizard-embed.css";
  * Fraunces carries display (headings, the price figure, the wordmark); body
  * carries prose; mono carries exactly one role: machine-read values (prices in
  * tables, VAT figures, specs, versions, hashes). */
-const display = Fraunces({
-  subsets: ["latin"],
-  weight: ["600", "700"],
+// Self-hosted variable woff2 (latin subset, vendored from Google Fonts, OFL),
+// so the build never depends on fetching fonts over the network.
+const display = localFont({
+  src: "../fonts/fraunces-latin-var.woff2",
+  weight: "600 700",
   display: "swap",
   variable: "--font-fraunces",
 });
 
-const body = IBM_Plex_Sans({
-  subsets: ["latin"],
-  weight: ["400", "600"],
+const body = localFont({
+  src: "../fonts/ibm-plex-sans-latin-var.woff2",
+  weight: "400 600",
   display: "swap",
   variable: "--font-plex-sans",
 });
 
-const mono = JetBrains_Mono({
-  subsets: ["latin"],
-  weight: ["400", "500"],
+const mono = localFont({
+  src: "../fonts/jetbrains-mono-latin-var.woff2",
+  weight: "400 500",
   display: "swap",
   variable: "--font-jetbrains-mono",
 });
