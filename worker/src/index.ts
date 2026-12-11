@@ -513,8 +513,14 @@ async function findActiveDownloadKey(env: Env, product: string, keyCode: string)
 // the edition, so verify-download-key doesn't need the caller to send `product`.
 async function findDownloadKeyAnyEdition(env: Env, keyCode: string): Promise<DownloadKeyRow | null> {
   for (const product of PRODUCTS) {
-    const row = await findActiveDownloadKey(env, product, keyCode);
-    if (row) return { ...row, product: row.product || product };
+    // One edition's database being unavailable must not stop a key that
+    // belongs to another edition from being found.
+    try {
+      const row = await findActiveDownloadKey(env, product, keyCode);
+      if (row) return { ...row, product: row.product || product };
+    } catch (e) {
+      console.error(`download key lookup failed for ${product}:`, e);
+    }
   }
   return null;
 }
