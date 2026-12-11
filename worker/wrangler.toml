@@ -55,5 +55,5 @@ ALLOWED_ORIGIN = "https://viper-core.com,https://vipercore-site.pages.dev,https:
 # Plan ids belong to one mode: the TEST ids only work with rzp_test_ keys and
 # the LIVE ids only with rzp_live_ keys. To go live, put the live keys in with
 # `wrangler secret put` and swap which line below is commented out.
-RAZORPAY_PLANS = '{"india-restaurant":{"monthly":"plan_UAcUh8DRXmGlRz","yearly":"plan_UAcV8Ph8TmJ2Th"}}'
-# LIVE: RAZORPAY_PLANS = '{"india-restaurant":{"monthly":"plan_UAcW78KNsI2AxA","yearly":"plan_UAcWVoGN4KUHcu"}}'
+RAZORPAY_PLANS = '{"india-restaurant":{"monthly":"plan_UAcUh8DRXmGlRz","yearly":"plan_UAcV8Ph8TmJ2Th","test":"plan_UAd0x4SMrdEs3H"}}'
+# LIVE: RAZORPAY_PLANS = '{"india-restaurant":{"monthly":"plan_UAcW78KNsI2AxA","yearly":"plan_UAcWVoGN4KUHcu","test":"plan_UAd1g3nB4JjngY"}}'

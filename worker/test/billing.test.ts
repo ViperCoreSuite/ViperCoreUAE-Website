@@ -76,6 +76,38 @@ describe('POST /billing/start', () => {
     expect(row).toMatchObject({ plan: 'monthly', email: 'asha@example.in', tenant_id: null });
   });
 
+  it('hidden Rs 5 test plan: needs the code, charges once with no trial, and issues a monthly key', async () => {
+    const ctx = billingEnv();
+    Object.assign(ctx.env as Record<string, unknown>, {
+      BILLING_TEST_CODE: 'open-sesame',
+      RAZORPAY_PLANS: JSON.stringify({ 'india-restaurant': { ...PLANS['india-restaurant'], test: 'plan_T' } }),
+    });
+    // No code, a wrong code, or no code configured: looks like an unknown plan.
+    expect((await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'test' })).status).toBe(400);
+    expect((await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'test', testCode: 'guess' })).status).toBe(400);
+    expect(calls.length).toBe(0);
+
+    const start = await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'test', testCode: 'open-sesame' });
+    expect(start.status).toBe(200);
+    expect(start.body.trialDays).toBe(0);
+    expect(calls[0].body).toMatchObject({ plan_id: 'plan_T', total_count: 1 });
+    expect(calls[0].body.start_at).toBeUndefined();
+
+    const subId = start.body.subscriptionId;
+    const keys = await post(worker, ctx.env, 'billing/confirm', {
+      product: 'india-restaurant', razorpay_payment_id: 'pay_t', razorpay_subscription_id: subId, razorpay_signature: checkoutSig('pay_t', subId),
+    });
+    expect(keys.status).toBe(200);
+    const key = ctx.indiaRestaurant.prepare('SELECT plan_name FROM activation_keys WHERE key_code = ?').get(keys.body.activationKey) as any;
+    expect(key.plan_name).toBe('monthly');
+  });
+
+  it('the test plan does not exist when no code is configured', async () => {
+    const ctx = billingEnv();
+    expect((await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'test', testCode: '' })).status).toBe(400);
+    expect((await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'test', testCode: 'undefined' })).status).toBe(400);
+  });
+
   it('uses the yearly plan id', async () => {
     const ctx = billingEnv();
     await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'yearly' });

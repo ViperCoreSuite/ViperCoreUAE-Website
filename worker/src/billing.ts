@@ -25,9 +25,13 @@ export interface BillingEnv {
   RAZORPAY_KEY_SECRET?: string;
   RAZORPAY_WEBHOOK_SECRET?: string;
   RAZORPAY_PLANS?: string;
+  /** Unlocks the hidden Rs 5 "test" plan (see startBilling). Unset = no such plan. */
+  BILLING_TEST_CODE?: string;
 }
 
-type Plan = "monthly" | "yearly";
+// "test" is a hidden Rs 5 plan for checking live payments end to end: charged
+// once, straight away, no trial. It needs the code in BILLING_TEST_CODE.
+type Plan = "monthly" | "yearly" | "test";
 
 export class BillingError extends Error {
   constructor(message: string, readonly status = 400) {
@@ -116,7 +120,13 @@ const clean = (v: unknown, max = 120) => String(v ?? "").trim().slice(0, max);
 export async function startBilling(db: D1Database, env: BillingEnv, product: string, body: Record<string, unknown>) {
   requireConfigured(env);
   const plan = clean(body.plan) as Plan;
-  if (plan !== "monthly" && plan !== "yearly") throw new BillingError("Choose monthly or yearly.");
+  if (plan !== "monthly" && plan !== "yearly" && plan !== "test") throw new BillingError("Choose monthly or yearly.");
+  if (plan === "test") {
+    const given = clean(body.testCode, 80);
+    if (!env.BILLING_TEST_CODE || given.length !== env.BILLING_TEST_CODE.length || !timingSafeEqualHex(await hmacHex("test-plan", given), await hmacHex("test-plan", env.BILLING_TEST_CODE))) {
+      throw new BillingError("Choose monthly or yearly.");
+    }
+  }
   const name = clean(body.name);
   const businessName = clean(body.businessName);
   const email = clean(body.email, 160).toLowerCase();
@@ -141,12 +151,12 @@ export async function startBilling(db: D1Database, env: BillingEnv, product: str
   const nowS = Math.floor(Date.now() / 1000);
   const sub = await razorpay(env, "POST", "/subscriptions", {
     plan_id: planIdFor(env, product, plan),
-    total_count: plan === "monthly" ? 120 : 10,
+    total_count: plan === "test" ? 1 : plan === "monthly" ? 120 : 10,
     quantity: 1,
     customer_notify: 1,
     // New customers: free trial, first charge after TRIAL_DAYS. A renewing
     // till starts charging now.
-    ...(tenantRowId === null ? { start_at: nowS + TRIAL_DAYS * DAY_S } : {}),
+    ...(tenantRowId === null && plan !== "test" ? { start_at: nowS + TRIAL_DAYS * DAY_S } : {}),
     notes: { product, plan, ...(tenantPublicId ? { tenant_id: tenantPublicId } : { business: businessName }) },
   });
 
@@ -155,7 +165,8 @@ export async function startBilling(db: D1Database, env: BillingEnv, product: str
       `INSERT INTO billing_accounts (razorpay_subscription_id, plan, status, customer_name, business_name, email, phone, tenant_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .bind(String(sub.id), plan, String(sub.status || "created"), name || null, businessName || null, email || null, phone || null, tenantRowId)
+    // billing_accounts.plan only allows monthly or yearly; the Rs 5 test is kept as monthly.
+    .bind(String(sub.id), plan === "test" ? "monthly" : plan, String(sub.status || "created"), name || null, businessName || null, email || null, phone || null, tenantRowId)
     .run();
 
   return {
@@ -163,7 +174,7 @@ export async function startBilling(db: D1Database, env: BillingEnv, product: str
     keyId: env.RAZORPAY_KEY_ID,
     subscriptionId: String(sub.id),
     shortUrl: sub.short_url ? String(sub.short_url) : null,
-    trialDays: tenantRowId === null ? TRIAL_DAYS : 0,
+    trialDays: tenantRowId === null && plan !== "test" ? TRIAL_DAYS : 0,
   };
 }
 
@@ -205,7 +216,8 @@ export async function confirmBilling(db: D1Database, env: BillingEnv, product: s
       `INSERT INTO activation_keys (key_code, status, plan_name, period_days, max_devices, notes)
        VALUES (?, 'available', ?, ?, 1, ?) RETURNING id`
     )
-    .bind(activationKey, account.plan, TRIAL_DAYS, `Razorpay ${subscriptionId}`)
+    // A key from the Rs 5 test plan licenses a till like a monthly one, for the trial length.
+    .bind(activationKey, account.plan === "test" ? "monthly" : account.plan, TRIAL_DAYS, `Razorpay ${subscriptionId}`)
     .first<{ id: number }>();
   const dlRow = await db
     .prepare("INSERT INTO download_keys (key_code, product, version, status, notes) VALUES (?, ?, NULL, 'active', ?) RETURNING id")
