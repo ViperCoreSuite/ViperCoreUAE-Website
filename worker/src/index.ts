@@ -646,7 +646,7 @@ async function checkUpdate(db: D1Database, body: Record<string, unknown>, origin
       success: true,
       updateAvailable: false,
       maintenanceExpired: true,
-      message: "A newer version is available. Renew your annual maintenance plan to receive updates.",
+      message: "A newer version is available. Renew your subscription to receive updates.",
       currentVersion,
       latestVersion: release.version,
       product,
