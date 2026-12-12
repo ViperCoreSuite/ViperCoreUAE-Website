@@ -51,9 +51,9 @@ bucket_name = "vipercore-releases-india-retail"
 # Comma-separated allowlist; the worker reflects a matching caller Origin.
 ALLOWED_ORIGIN = "https://viper-core.com,https://vipercore-site.pages.dev,https://vipercore-india-site.pages.dev,https://vipercore.in,https://www.vipercore.in"
 
-# Razorpay subscription plans (₹499 a month, ₹4,999 a year), created 11 Dec 2026.
+# Razorpay subscription plans (â‚¹499 a month, â‚¹4,999 a year), created 11 Dec 2026.
 # Plan ids belong to one mode: the TEST ids only work with rzp_test_ keys and
 # the LIVE ids only with rzp_live_ keys. To go live, put the live keys in with
 # `wrangler secret put` and swap which line below is commented out.
-RAZORPAY_PLANS = '{"india-restaurant":{"monthly":"plan_UAcUh8DRXmGlRz","yearly":"plan_UAcV8Ph8TmJ2Th","test":"plan_UAd0x4SMrdEs3H"}}'
-# LIVE: RAZORPAY_PLANS = '{"india-restaurant":{"monthly":"plan_UAcW78KNsI2AxA","yearly":"plan_UAcWVoGN4KUHcu","test":"plan_UAd1g3nB4JjngY"}}'
+# TEST: RAZORPAY_PLANS = '{"india-restaurant":{"monthly":"plan_UAcUh8DRXmGlRz","yearly":"plan_UAcV8Ph8TmJ2Th","test":"plan_UAd0x4SMrdEs3H"}}'
+RAZORPAY_PLANS = '{"india-restaurant":{"monthly":"plan_UAcW78KNsI2AxA","yearly":"plan_UAcWVoGN4KUHcu","test":"plan_UAd1g3nB4JjngY"}}'
