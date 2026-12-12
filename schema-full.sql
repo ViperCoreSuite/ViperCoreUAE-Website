@@ -102,6 +102,8 @@ CREATE TABLE IF NOT EXISTS tenant_devices (
         CHECK (status IN ('active', 'inactive', 'blocked')),
     first_registered_at TEXT NOT NULL DEFAULT (datetime('now')),
     last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+    -- Set when an owner moved this seat to another computer (migration 0010).
+    replaced_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (tenant_id, app_instance_id)
 );

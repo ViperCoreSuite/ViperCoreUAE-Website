@@ -15,6 +15,7 @@
  */
 
 import { issueLease, parseLeaseRequest } from "./license";
+import { moveDevice, setMasterPin } from "./recovery";
 import { BillingError, confirmBilling, handleWebhook, linkBillingOnActivation, startBilling, type BillingEnv } from "./billing";
 import { getBackup, listBackups, putBackup } from "./backup";
 import { guestOrderPage, guestOrderStatus, ownerMenuPush, placeGuestOrder, pollOrders, receiveHook, setHookSecret, syncTables } from "./orders";
@@ -1206,6 +1207,10 @@ export default {
           return json(await setHookSecret(db, env, product, body, url.origin), 200, cors);
         case "cloud/owner-credentials":
           return json(await setOwnerCredentials(db, env, product, body, hashSecret, url.origin), 200, cors);
+        case "move-device":
+          return json(await moveDevice(db, product, body, env.LICENSE_SIGNING_KEY, verifySecret), 200, cors);
+        case "set-master-pin":
+          return json(await setMasterPin(db, env, product, body, hashSecret), 200, cors);
         case "billing/start":
           return json(await startBilling(db, env, product, body), 200, cors);
         case "billing/confirm":
