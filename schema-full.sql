@@ -153,6 +153,8 @@ CREATE TABLE IF NOT EXISTS billing_accounts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     razorpay_subscription_id TEXT NOT NULL UNIQUE,
     plan TEXT NOT NULL CHECK (plan IN ('monthly', 'yearly')),
+    -- What was really bought: 'week' (one-time 7-day plan), 'monthly' or 'yearly' (migration 0011).
+    plan_code TEXT,
     status TEXT NOT NULL DEFAULT 'created',
     current_end TEXT,
     customer_name TEXT,

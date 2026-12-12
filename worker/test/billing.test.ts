@@ -76,36 +76,114 @@ describe('POST /billing/start', () => {
     expect(row).toMatchObject({ plan: 'monthly', email: 'asha@example.in', tenant_id: null });
   });
 
-  it('hidden Rs 5 test plan: needs the code, charges once with no trial, and issues a monthly key', async () => {
+  it('7-day plan: one payment of Rs 5 through an order, keys for 7 days, emailed, and only once per customer', async () => {
     const ctx = billingEnv();
+    const sent: any[] = [];
     Object.assign(ctx.env as Record<string, unknown>, {
-      BILLING_TEST_CODE: 'open-sesame',
-      RAZORPAY_PLANS: JSON.stringify({ 'india-restaurant': { ...PLANS['india-restaurant'], test: 'plan_T' } }),
+      OWNER_EMAIL: 'owner@example.in',
+      EMAIL: { send: async (m: any) => { sent.push(m); return { messageId: 'm' }; } },
     });
-    // No code, a wrong code, or no code configured: looks like an unknown plan.
-    expect((await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'test' })).status).toBe(400);
-    expect((await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'test', testCode: 'guess' })).status).toBe(400);
-    expect(calls.length).toBe(0);
 
-    const start = await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'test', testCode: 'open-sesame' });
+    const start = await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'week' });
     expect(start.status).toBe(200);
-    expect(start.body.trialDays).toBe(0);
-    expect(calls[0].body).toMatchObject({ plan_id: 'plan_T', total_count: 1 });
-    expect(calls[0].body.start_at).toBeUndefined();
+    expect(start.body).toMatchObject({ success: true, oneTime: true, amount: 500, currency: 'INR', days: 7, trialDays: 0, keyId: 'rzp_test_key' });
+    expect(start.body.subscriptionId).toBeUndefined();
+    expect(calls[0].url).toBe('https://api.razorpay.com/v1/orders');
+    expect(calls[0].body).toMatchObject({ amount: 500, currency: 'INR', notes: { product: 'india-restaurant', plan: 'week' } });
 
-    const subId = start.body.subscriptionId;
-    const keys = await post(worker, ctx.env, 'billing/confirm', {
-      product: 'india-restaurant', razorpay_payment_id: 'pay_t', razorpay_subscription_id: subId, razorpay_signature: checkoutSig('pay_t', subId),
+    const orderId = start.body.orderId;
+    const orderSig = (oid: string, pid: string) => createHmac('sha256', KEY_SECRET).update(`${oid}|${pid}`).digest('hex');
+    const confirm = (sig: string, extra: Record<string, unknown> = {}) => post(worker, ctx.env, 'billing/confirm', {
+      product: 'india-restaurant', razorpay_payment_id: 'pay_w', razorpay_order_id: orderId, razorpay_signature: sig, ...extra,
     });
+
+    // A forged signature, and the subscription-style signature, are both refused.
+    expect((await confirm('00'.repeat(32))).status).toBe(403);
+    expect((await confirm(checkoutSig('pay_w', orderId))).status).toBe(403);
+    expect(ctx.indiaRestaurant.prepare('SELECT COUNT(*) AS n FROM activation_keys').get()).toEqual({ n: 0 });
+
+    const keys = await confirm(orderSig(orderId, 'pay_w'));
     expect(keys.status).toBe(200);
-    const key = ctx.indiaRestaurant.prepare('SELECT plan_name FROM activation_keys WHERE key_code = ?').get(keys.body.activationKey) as any;
-    expect(key.plan_name).toBe('monthly');
+    expect(keys.body).toMatchObject({ success: true, plan: 'week', days: 7, trialDays: 0 });
+    const key = ctx.indiaRestaurant.prepare('SELECT plan_name, period_days, max_devices FROM activation_keys WHERE key_code = ?').get(keys.body.activationKey) as any;
+    expect(key).toEqual({ plan_name: 'week', period_days: 7, max_devices: 1 });
+    expect(ctx.indiaRestaurant.prepare('SELECT plan, plan_code, status FROM billing_accounts').get()).toEqual({ plan: 'monthly', plan_code: 'week', status: 'paid' });
+
+    // Emailed: the buyer gets the keys, the owner gets a copy.
+    expect(sent.map((m) => m.to)).toEqual(['asha@example.in', 'owner@example.in']);
+    expect(sent[0].from).toEqual({ email: 'onboarding@vipercore.in', name: 'ViperCore' });
+    expect(sent[0].replyTo).toBe('support@vipercore.in');
+    expect(sent[0].text).toContain(keys.body.activationKey);
+    expect(sent[0].text).toContain(keys.body.downloadKey);
+    expect(sent[0].text).toContain('7-day plan');
+    expect(sent[1].text).toContain('Chai Point');
+
+    // Reloading the page returns the same keys and sends nothing more.
+    const again = await confirm(orderSig(orderId, 'pay_w'));
+    expect(again.body.activationKey).toBe(keys.body.activationKey);
+    expect(sent).toHaveLength(2);
+
+    // The till it activates is licensed for 7 days.
+    const act = await post(worker, ctx.env, 'initialize-tenant', tenantPayload('india-restaurant', keys.body.activationKey));
+    expect(act.status).toBe(200);
+    const sub = ctx.indiaRestaurant.prepare("SELECT plan_name, status, CAST(round(julianday(expires_at) - julianday('now')) AS INTEGER) AS days FROM tenant_subscriptions").get() as any;
+    expect(sub).toEqual({ plan_name: 'week', status: 'active', days: 7 });
+
+    // Once per customer: the same email, or the same phone written differently.
+    const sameEmail = await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'week', phone: '+91 90000 00000' });
+    expect(sameEmail.status).toBe(400);
+    expect(sameEmail.body.message).toMatch(/already used the 7-day plan/);
+    const samePhone = await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'week', email: 'other@example.in', phone: '098765-43210' });
+    expect(samePhone.status).toBe(400);
+    // Monthly is still open to them.
+    expect((await post(worker, ctx.env, 'billing/start', signup)).status).toBe(200);
   });
 
-  it('the test plan does not exist when no code is configured', async () => {
+  it('7-day plan: an unpaid attempt does not use up the offer, and an existing till cannot buy it', async () => {
     const ctx = billingEnv();
-    expect((await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'test', testCode: '' })).status).toBe(400);
-    expect((await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'test', testCode: 'undefined' })).status).toBe(400);
+    expect((await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'week' })).status).toBe(200);
+    // Never paid: they can start again.
+    expect((await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'week' })).status).toBe(200);
+
+    const { tenantRowId } = await signupAndActivate(ctx);
+    expect(tenantRowId).toBeGreaterThan(0);
+    const renew = await post(worker, ctx.env, 'billing/start', { product: 'india-restaurant', plan: 'week', tenantId: 'tenant-india-restaurant-1' });
+    expect(renew.status).toBe(400);
+    expect(renew.body.message).toMatch(/new customers/);
+  });
+
+  it('7-day plan: the order.paid webhook issues and emails the keys when the page never confirmed', async () => {
+    const ctx = billingEnv();
+    const sent: any[] = [];
+    Object.assign(ctx.env as Record<string, unknown>, { EMAIL: { send: async (m: any) => { sent.push(m); return { messageId: 'm' }; } } });
+    const start = await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'week' });
+    const orderId = start.body.orderId;
+    const hook = async (order: Record<string, unknown>, eventId: string) => {
+      const raw = JSON.stringify({ event: 'order.paid', payload: { order: { entity: { notes: { product: 'india-restaurant', plan: 'week' }, ...order } } } });
+      const res = await worker.fetch(new Request('https://worker.test/billing/razorpay-webhook', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Razorpay-Signature': createHmac('sha256', WEBHOOK_SECRET).update(raw).digest('hex'), 'X-Razorpay-Event-Id': eventId },
+        body: raw,
+      }), ctx.env);
+      return await res.json() as any;
+    };
+    expect(await hook({ id: orderId, amount_paid: 100 }, 'evt_short')).toMatchObject({ ignored: 'not fully paid' });
+    expect(await hook({ id: 'order_unknown', amount_paid: 500 }, 'evt_x')).toMatchObject({ ignored: 'unknown order' });
+    expect(await hook({ id: orderId, amount_paid: 500 }, 'evt_paid')).toMatchObject({ keysIssued: true });
+    expect(await hook({ id: orderId, amount_paid: 500 }, 'evt_paid')).toMatchObject({ duplicate: true });
+    expect(ctx.indiaRestaurant.prepare('SELECT COUNT(*) AS n FROM activation_keys').get()).toEqual({ n: 1 });
+    expect(sent.map((m) => m.to)).toEqual(['asha@example.in']);
+
+    // The buyer comes back to the page later: same keys, no second email.
+    const orderSig = createHmac('sha256', KEY_SECRET).update(`${orderId}|pay_late`).digest('hex');
+    const late = await post(worker, ctx.env, 'billing/confirm', { product: 'india-restaurant', razorpay_payment_id: 'pay_late', razorpay_order_id: orderId, razorpay_signature: orderSig });
+    expect(late.body.activationKey).toBeTruthy();
+    expect(sent).toHaveLength(1);
+  });
+
+  it('the old hidden test plan is gone', async () => {
+    const ctx = billingEnv();
+    expect((await post(worker, ctx.env, 'billing/start', { ...signup, plan: 'test', testCode: 'open-sesame' })).status).toBe(400);
   });
 
   it('uses the yearly plan id', async () => {

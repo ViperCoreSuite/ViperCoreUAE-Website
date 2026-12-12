@@ -13,25 +13,33 @@
  *        Renewals and failures. Extends (or stops extending) the linked
  *        tenant's subscription, which licence leases are computed from.
  *
+ * The 7-day plan (plan "week") is different: a single payment of Rs 5 through
+ * a Razorpay order, no mandate and no renewal. /billing/start returns an
+ * orderId, /billing/confirm takes razorpay_order_id, and the webhook's
+ * order.paid event issues the keys if the buyer closed the page early. When
+ * the week ends the till turns read-only until the owner picks monthly or
+ * yearly from inside the app.
+ *
  * Secrets: RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET.
  * Var:     RAZORPAY_PLANS = {"india-restaurant":{"monthly":"plan_…","yearly":"plan_…"}}
  */
 
+import { sendKeysEmail, type MailEnv } from "./mailer";
+
 export const TRIAL_DAYS = 7;
+/** The one-time 7-day plan: Rs 5, paid once, no mandate. */
+export const WEEK_PLAN_DAYS = 7;
+export const WEEK_PLAN_PAISE = 500;
 const DAY_S = 86_400;
 
-export interface BillingEnv {
+export interface BillingEnv extends MailEnv {
   RAZORPAY_KEY_ID?: string;
   RAZORPAY_KEY_SECRET?: string;
   RAZORPAY_WEBHOOK_SECRET?: string;
   RAZORPAY_PLANS?: string;
-  /** Unlocks the hidden Rs 5 "test" plan (see startBilling). Unset = no such plan. */
-  BILLING_TEST_CODE?: string;
 }
 
-// "test" is a hidden Rs 5 plan for checking live payments end to end: charged
-// once, straight away, no trial. It needs the code in BILLING_TEST_CODE.
-type Plan = "monthly" | "yearly" | "test";
+type Plan = "monthly" | "yearly" | "week";
 
 export class BillingError extends Error {
   constructor(message: string, readonly status = 400) {
@@ -59,6 +67,11 @@ function timingSafeEqualHex(a: string, b: string): boolean {
 /** Razorpay Checkout success: signature = HMAC_SHA256(payment_id + "|" + subscription_id, key_secret). */
 export async function verifyCheckoutSignature(secret: string, paymentId: string, subscriptionId: string, signature: string) {
   return timingSafeEqualHex(await hmacHex(secret, `${paymentId}|${subscriptionId}`), String(signature || "").toLowerCase());
+}
+
+/** Razorpay Checkout success for a one-time order: signature = HMAC_SHA256(order_id + "|" + payment_id, key_secret). */
+export async function verifyOrderSignature(secret: string, orderId: string, paymentId: string, signature: string) {
+  return timingSafeEqualHex(await hmacHex(secret, `${orderId}|${paymentId}`), String(signature || "").toLowerCase());
 }
 
 /** Webhook: X-Razorpay-Signature = HMAC_SHA256(raw body, webhook secret). */
@@ -120,13 +133,7 @@ const clean = (v: unknown, max = 120) => String(v ?? "").trim().slice(0, max);
 export async function startBilling(db: D1Database, env: BillingEnv, product: string, body: Record<string, unknown>) {
   requireConfigured(env);
   const plan = clean(body.plan) as Plan;
-  if (plan !== "monthly" && plan !== "yearly" && plan !== "test") throw new BillingError("Choose monthly or yearly.");
-  if (plan === "test") {
-    const given = clean(body.testCode, 80);
-    if (!env.BILLING_TEST_CODE || given.length !== env.BILLING_TEST_CODE.length || !timingSafeEqualHex(await hmacHex("test-plan", given), await hmacHex("test-plan", env.BILLING_TEST_CODE))) {
-      throw new BillingError("Choose monthly or yearly.");
-    }
-  }
+  if (plan !== "monthly" && plan !== "yearly" && plan !== "week") throw new BillingError("Choose a plan.");
   const name = clean(body.name);
   const businessName = clean(body.businessName);
   const email = clean(body.email, 160).toLowerCase();
@@ -148,25 +155,56 @@ export async function startBilling(db: D1Database, env: BillingEnv, product: str
     if (!/^[\d\s+()-]{8,}$/.test(phone)) throw new BillingError("Enter a valid phone number.");
   }
 
+  if (plan === "week") {
+    // A first look at the product, not a way to run a till week by week.
+    if (tenantRowId !== null) throw new BillingError("The 7-day plan is for new customers. Choose monthly or yearly to continue.");
+    const digits = phone.replace(/\D+/g, "").slice(-10);
+    const used = await db
+      .prepare(
+        `SELECT 1 AS used FROM billing_accounts
+         WHERE plan_code = 'week' AND status = 'paid'
+           AND (email = ? OR (? <> '' AND substr(replace(replace(replace(replace(replace(phone, ' ', ''), '-', ''), '+', ''), '(', ''), ')', ''), -10) = ?))
+         LIMIT 1`
+      )
+      .bind(email, digits, digits)
+      .first<{ used: number }>();
+    if (used) throw new BillingError("This email or phone number has already used the 7-day plan. Choose monthly or yearly to continue.");
+
+    const order = await razorpay(env, "POST", "/orders", {
+      amount: WEEK_PLAN_PAISE,
+      currency: "INR",
+      receipt: `week-${Date.now().toString(36)}`,
+      notes: { product, plan: "week", business: businessName },
+    });
+    await db
+      .prepare(
+        `INSERT INTO billing_accounts (razorpay_subscription_id, plan, plan_code, status, customer_name, business_name, email, phone, tenant_id)
+         VALUES (?, 'monthly', 'week', 'created', ?, ?, ?, ?, NULL)`
+      )
+      // billing_accounts.plan only allows monthly or yearly; plan_code says what was really bought.
+      .bind(String(order.id), name || null, businessName || null, email || null, phone || null)
+      .run();
+    return { success: true, keyId: env.RAZORPAY_KEY_ID, orderId: String(order.id), amount: WEEK_PLAN_PAISE, currency: "INR", oneTime: true, days: WEEK_PLAN_DAYS, trialDays: 0 };
+  }
+
   const nowS = Math.floor(Date.now() / 1000);
   const sub = await razorpay(env, "POST", "/subscriptions", {
     plan_id: planIdFor(env, product, plan),
-    total_count: plan === "test" ? 1 : plan === "monthly" ? 120 : 10,
+    total_count: plan === "monthly" ? 120 : 10,
     quantity: 1,
     customer_notify: 1,
     // New customers: free trial, first charge after TRIAL_DAYS. A renewing
     // till starts charging now.
-    ...(tenantRowId === null && plan !== "test" ? { start_at: nowS + TRIAL_DAYS * DAY_S } : {}),
+    ...(tenantRowId === null ? { start_at: nowS + TRIAL_DAYS * DAY_S } : {}),
     notes: { product, plan, ...(tenantPublicId ? { tenant_id: tenantPublicId } : { business: businessName }) },
   });
 
   await db
     .prepare(
-      `INSERT INTO billing_accounts (razorpay_subscription_id, plan, status, customer_name, business_name, email, phone, tenant_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO billing_accounts (razorpay_subscription_id, plan, plan_code, status, customer_name, business_name, email, phone, tenant_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    // billing_accounts.plan only allows monthly or yearly; the Rs 5 test is kept as monthly.
-    .bind(String(sub.id), plan === "test" ? "monthly" : plan, String(sub.status || "created"), name || null, businessName || null, email || null, phone || null, tenantRowId)
+    .bind(String(sub.id), plan, plan, String(sub.status || "created"), name || null, businessName || null, email || null, phone || null, tenantRowId)
     .run();
 
   return {
@@ -174,7 +212,7 @@ export async function startBilling(db: D1Database, env: BillingEnv, product: str
     keyId: env.RAZORPAY_KEY_ID,
     subscriptionId: String(sub.id),
     shortUrl: sub.short_url ? String(sub.short_url) : null,
-    trialDays: tenantRowId === null && plan !== "test" ? TRIAL_DAYS : 0,
+    trialDays: tenantRowId === null ? TRIAL_DAYS : 0,
   };
 }
 
@@ -182,20 +220,29 @@ export async function confirmBilling(db: D1Database, env: BillingEnv, product: s
   requireConfigured(env);
   const paymentId = clean(body.razorpay_payment_id);
   const subscriptionId = clean(body.razorpay_subscription_id);
+  const orderId = clean(body.razorpay_order_id);
   const signature = clean(body.razorpay_signature, 200);
-  if (!paymentId || !subscriptionId || !signature) throw new BillingError("Missing payment details.");
-  if (!(await verifyCheckoutSignature(env.RAZORPAY_KEY_SECRET!, paymentId, subscriptionId, signature))) {
-    throw new BillingError("Payment could not be verified.", 403);
-  }
+  const reference = orderId || subscriptionId;
+  if (!paymentId || !reference || !signature) throw new BillingError("Missing payment details.");
+  const genuine = orderId
+    ? await verifyOrderSignature(env.RAZORPAY_KEY_SECRET!, orderId, paymentId, signature)
+    : await verifyCheckoutSignature(env.RAZORPAY_KEY_SECRET!, paymentId, subscriptionId, signature);
+  if (!genuine) throw new BillingError("Payment could not be verified.", 403);
 
   const account = await db
     .prepare("SELECT * FROM billing_accounts WHERE razorpay_subscription_id = ?")
-    .bind(subscriptionId)
+    .bind(reference)
     .first<Record<string, any>>();
-  if (!account) throw new BillingError("Unknown subscription.", 404);
+  if (!account) throw new BillingError(orderId ? "Unknown payment." : "Unknown subscription.", 404);
+  // A one-time order is only ever confirmed as an order, and the other way round.
+  if (Boolean(orderId) !== (account.plan_code === "week")) throw new BillingError("Payment could not be verified.", 403);
 
   await db
-    .prepare("UPDATE billing_accounts SET status = CASE WHEN status = 'created' THEN 'authenticated' ELSE status END, updated_at = datetime('now') WHERE id = ?")
+    .prepare(
+      orderId
+        ? "UPDATE billing_accounts SET status = 'paid', updated_at = datetime('now') WHERE id = ?"
+        : "UPDATE billing_accounts SET status = CASE WHEN status = 'created' THEN 'authenticated' ELSE status END, updated_at = datetime('now') WHERE id = ?"
+    )
     .bind(account.id)
     .run();
 
@@ -203,38 +250,79 @@ export async function confirmBilling(db: D1Database, env: BillingEnv, product: s
   if (account.tenant_id) {
     return { success: true, renewed: true };
   }
+  return await issueKeys(db, env, product, account);
+}
 
-  // Keys already issued (page reloaded / handler retried): return them again.
+const planOf = (account: Record<string, any>): Plan => (account.plan_code === "week" ? "week" : account.plan === "yearly" ? "yearly" : "monthly");
+
+/**
+ * Create the activation and download keys for a paid signup and email them.
+ * Safe to call twice (page reloaded, or confirm and webhook both arrive): the
+ * second call returns the same keys and sends nothing.
+ */
+async function issueKeys(db: D1Database, env: BillingEnv, product: string, account: Record<string, any>) {
+  const plan = planOf(account);
+  const days = plan === "week" ? WEEK_PLAN_DAYS : TRIAL_DAYS;
+  const reply = (activationKey?: string, downloadKey?: string, emailed = false) => ({
+    success: true,
+    activationKey,
+    downloadKey,
+    /** True only on the call that issued the keys and reached the buyer's inbox. */
+    emailed,
+    // The monthly and yearly plans start with a free trial; the week plan is paid for up front.
+    trialDays: plan === "week" ? 0 : TRIAL_DAYS,
+    days,
+    plan,
+  });
+
   if (account.activation_key_id) {
-    return await issuedKeys(db, account);
+    const a = await db.prepare("SELECT key_code FROM activation_keys WHERE id = ?").bind(account.activation_key_id).first<{ key_code: string }>();
+    const d = await db.prepare("SELECT key_code FROM download_keys WHERE id = ?").bind(account.download_key_id).first<{ key_code: string }>();
+    return reply(a?.key_code, d?.key_code);
   }
 
   const activationKey = makeActivationKey();
   const downloadKey = makeDownloadKey();
+  const note = `Razorpay ${account.razorpay_subscription_id}`;
   const keyRow = await db
     .prepare(
       `INSERT INTO activation_keys (key_code, status, plan_name, period_days, max_devices, notes)
        VALUES (?, 'available', ?, ?, 1, ?) RETURNING id`
     )
-    // A key from the Rs 5 test plan licenses a till like a monthly one, for the trial length.
-    .bind(activationKey, account.plan === "test" ? "monthly" : account.plan, TRIAL_DAYS, `Razorpay ${subscriptionId}`)
+    .bind(activationKey, plan, days, note)
     .first<{ id: number }>();
   const dlRow = await db
     .prepare("INSERT INTO download_keys (key_code, product, version, status, notes) VALUES (?, ?, NULL, 'active', ?) RETURNING id")
-    .bind(downloadKey, product, `Razorpay ${subscriptionId}`)
+    .bind(downloadKey, product, note)
     .first<{ id: number }>();
-  await db
-    .prepare("UPDATE billing_accounts SET activation_key_id = ?, download_key_id = ?, updated_at = datetime('now') WHERE id = ?")
+  // Claim the account only if nobody else has (confirm and webhook can race):
+  // the loser's keys are discarded and the winner's are returned.
+  const claimed = await db
+    .prepare("UPDATE billing_accounts SET activation_key_id = ?, download_key_id = ?, updated_at = datetime('now') WHERE id = ? AND activation_key_id IS NULL RETURNING id")
     .bind(keyRow!.id, dlRow!.id, account.id)
-    .run();
+    .first<{ id: number }>();
+  if (!claimed) {
+    await db.prepare("DELETE FROM activation_keys WHERE id = ?").bind(keyRow!.id).run();
+    await db.prepare("DELETE FROM download_keys WHERE id = ?").bind(dlRow!.id).run();
+    const fresh = await db.prepare("SELECT * FROM billing_accounts WHERE id = ?").bind(account.id).first<Record<string, any>>();
+    return await issueKeys(db, env, product, fresh!);
+  }
 
-  return { success: true, activationKey, downloadKey, trialDays: TRIAL_DAYS, plan: account.plan };
-}
+  const mailed = await sendKeysEmail(env, {
+    to: String(account.email || ""),
+    name: account.customer_name,
+    businessName: account.business_name,
+    phone: account.phone,
+    activationKey,
+    downloadKey,
+    planLabel: plan === "week" ? "7-day plan" : plan === "yearly" ? "Yearly plan" : "Monthly plan",
+    planNote:
+      plan === "week"
+        ? `Your ${WEEK_PLAN_DAYS} days start when you activate ViperCore. After that, choose monthly or yearly inside the app to keep billing; nothing is charged automatically.`
+        : `Your first ${TRIAL_DAYS} days are free. The first payment is taken after the trial unless you cancel before then.`,
+  }).catch(() => null);
 
-async function issuedKeys(db: D1Database, account: Record<string, any>) {
-  const a = await db.prepare("SELECT key_code FROM activation_keys WHERE id = ?").bind(account.activation_key_id).first<{ key_code: string }>();
-  const d = await db.prepare("SELECT key_code FROM download_keys WHERE id = ?").bind(account.download_key_id).first<{ key_code: string }>();
-  return { success: true, activationKey: a?.key_code, downloadKey: d?.key_code, trialDays: TRIAL_DAYS, plan: account.plan };
+  return reply(activationKey, downloadKey, Boolean(mailed?.buyer));
 }
 
 /**
@@ -253,6 +341,32 @@ export async function handleWebhook(
     throw new BillingError("Bad signature.", 401);
   }
   const evt = JSON.parse(rawBody) as Record<string, any>;
+
+  // The one-time 7-day plan: the order was paid. Issue (and email) the keys
+  // here too, in case the buyer closed the page before it could confirm.
+  if (String(evt.event || "") === "order.paid") {
+    const order = evt?.payload?.order?.entity;
+    const orderProduct = String(order?.notes?.product || "");
+    const orderDb = selectDbFor(orderProduct);
+    if (!order?.id || !orderDb) return { success: true, ignored: "unknown order" };
+    if (eventId) {
+      const fresh = await orderDb
+        .prepare("INSERT INTO billing_events (event_id, event) VALUES (?, 'order.paid') ON CONFLICT(event_id) DO NOTHING RETURNING event_id")
+        .bind(eventId)
+        .first<{ event_id: string }>();
+      if (!fresh) return { success: true, duplicate: true };
+    }
+    const paid = await orderDb
+      .prepare("SELECT * FROM billing_accounts WHERE razorpay_subscription_id = ? AND plan_code = 'week'")
+      .bind(String(order.id))
+      .first<Record<string, any>>();
+    if (!paid) return { success: true, ignored: "unknown order" };
+    if (Number(order.amount_paid) < WEEK_PLAN_PAISE) return { success: true, ignored: "not fully paid" };
+    await orderDb.prepare("UPDATE billing_accounts SET status = 'paid', updated_at = datetime('now') WHERE id = ?").bind(paid.id).run();
+    await issueKeys(orderDb, env, orderProduct, paid);
+    return { success: true, keysIssued: true };
+  }
+
   const sub = evt?.payload?.subscription?.entity;
   if (!sub?.id) return { success: true, ignored: "no subscription" };
   const product = String(sub.notes?.product || "");

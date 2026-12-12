@@ -2,6 +2,14 @@ name = "vipercore-worker"
 main = "src/index.ts"
 compatibility_date = "2024-12-01"
 
+# Emails the activation and download keys after a signup (src/mailer.ts).
+# vipercore.in is onboarded to Cloudflare Email Sending. On the Workers Free
+# plan this only reaches verified destination addresses (the owner's copy);
+# buyers are reached through Gmail SMTP when GMAIL_USER and GMAIL_APP_PASSWORD
+# are set as secrets. OWNER_EMAIL (secret) is where the owner's copy goes.
+[[send_email]]
+name = "EMAIL"
+
 # Restaurant and Retail (UAE + India) are separate products; each has its own
 # D1 database. The worker routes every request to the right one by the request
 # body's `product` field (see selectDb in src/index.ts).
