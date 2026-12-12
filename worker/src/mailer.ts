@@ -89,21 +89,75 @@ export function keysEmailContent(mail: KeysMail) {
     "",
     "ViperCore",
   ].join("\n");
-  const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#f3ede3;font-family:Arial,Helvetica,sans-serif;color:#1f1d1a;">
-<div style="max-width:520px;margin:0 auto;">
-<p style="font-size:18px;font-weight:bold;margin:0 0 16px;">ViperCore</p>
-<p>Hi ${esc(who)},</p>
-<p>Thank you for choosing ViperCore. Here are your two keys (${esc(mail.planLabel)}).</p>
-<p style="margin:20px 0 4px;font-size:13px;color:#5c574f;">Download key</p>
-<p style="margin:0;font-family:Consolas,Menlo,monospace;font-size:17px;border:1px solid #1f1d1a;padding:10px 12px;">${esc(mail.downloadKey)}</p>
-<p style="margin:6px 0 0;font-size:13px;">Use it at <a href="${SITE}/download" style="color:#1f1d1a;">vipercore.in/download</a> to get the installer.</p>
-<p style="margin:20px 0 4px;font-size:13px;color:#5c574f;">Activation key</p>
-<p style="margin:0;font-family:Consolas,Menlo,monospace;font-size:17px;border:1px solid #1f1d1a;padding:10px 12px;">${esc(mail.activationKey)}</p>
-<p style="margin:6px 0 0;font-size:13px;">Enter it when ViperCore starts for the first time.</p>
-<p style="margin-top:20px;">${esc(mail.planNote)}</p>
-<p>Keep this email. If you ever move to a new computer you will need the activation key again.</p>
-<p style="font-size:13px;color:#5c574f;">Questions? Reply to this email or write to <a href="mailto:${DEFAULT_REPLY_TO}" style="color:#1f1d1a;">${DEFAULT_REPLY_TO}</a>.</p>
-</div></body></html>`;
+  // Same look as the POS: cream paper (#EEE5DA), charcoal ink (#262424), the
+  // gold mark on a charcoal band, hairline-bordered panels and the dark
+  // primary button. Tables and inline styles only, so Gmail, Outlook and
+  // phone clients all draw it the same way; the plain-text part carries the
+  // same content for clients that show no HTML.
+  const INK = "#262424";
+  const PAPER = "#EEE5DA";
+  const MUTED = "#6B645C";
+  const SANS = "'Geist Sans','Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+  const MONO = "'Geist Mono','Cascadia Mono',Consolas,Menlo,monospace";
+  const keyBlock = (label: string, value: string, help: string) => `
+        <tr><td style="padding:22px 32px 0 32px;">
+          <p style="margin:0 0 6px 0;font:500 11px/16px ${SANS};letter-spacing:0.08em;text-transform:uppercase;color:${MUTED};">${label}</p>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+            <td style="border:1px solid ${INK};border-radius:10px;padding:13px 16px;font:500 17px/24px ${MONO};color:${INK};letter-spacing:0.02em;word-break:break-all;">${esc(value)}</td>
+          </tr></table>
+          <p style="margin:8px 0 0 0;font:400 13px/20px ${SANS};color:${MUTED};">${help}</p>
+        </td></tr>`;
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>${esc(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background:${PAPER};">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:${PAPER};">Your download key and activation key for ViperCore (${esc(mail.planLabel)}).</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${PAPER};">
+  <tr><td align="center" style="padding:32px 16px;">
+    <table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:560px;">
+      <tr><td style="background:${INK};border-radius:14px 14px 0 0;padding:20px 32px;">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+          <td style="padding-right:12px;"><img src="${SITE}/ViperCoreLOGO-dark.png" width="36" height="36" alt="" style="display:block;border:0;border-radius:6px;"></td>
+          <td style="font:600 18px/24px ${SANS};color:${PAPER};letter-spacing:0.01em;">ViperCore</td>
+        </tr></table>
+      </td></tr>
+      <tr><td style="border:1px solid ${INK};border-top:0;border-radius:0 0 14px 14px;background:${PAPER};">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+        <tr><td style="padding:30px 32px 0 32px;">
+          <h1 style="margin:0;font:600 24px/30px ${SANS};color:${INK};letter-spacing:-0.01em;">Your keys are ready</h1>
+          <p style="margin:12px 0 0 0;font:400 15px/23px ${SANS};color:${INK};">Hi ${esc(who)}, thank you for choosing ViperCore${business ? ` for ${esc(business)}` : ""}. You need two keys to get started: one to download, one to activate.</p>
+          <p style="margin:10px 0 0 0;font:500 13px/20px ${SANS};color:${MUTED};">${esc(mail.planLabel)}</p>
+        </td></tr>${keyBlock("1 · Download key", mail.downloadKey, "Enter it on the download page to get the installer.")}${keyBlock("2 · Activation key", mail.activationKey, "Enter it when ViperCore starts for the first time.")}
+        <tr><td style="padding:26px 32px 0 32px;">
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+            <td style="background:${INK};border-radius:10px;"><a href="${SITE}/download" style="display:inline-block;padding:13px 22px;font:600 15px/20px ${SANS};color:${PAPER};text-decoration:none;">Download the installer</a></td>
+          </tr></table>
+        </td></tr>
+        <tr><td style="padding:26px 32px 0 32px;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="border-top:1px solid ${INK};font-size:0;line-height:0;height:1px;">&nbsp;</td></tr></table>
+        </td></tr>
+        <tr><td style="padding:18px 32px 0 32px;">
+          <p style="margin:0;font:400 14px/22px ${SANS};color:${INK};">${esc(mail.planNote)}</p>
+          <p style="margin:10px 0 0 0;font:400 14px/22px ${SANS};color:${INK};">Keep this email. If you ever move to a new computer, you will need the activation key again.</p>
+        </td></tr>
+        <tr><td style="padding:18px 32px 30px 32px;">
+          <p style="margin:0;font:400 13px/20px ${SANS};color:${MUTED};">Questions? Reply to this email or write to <a href="mailto:${DEFAULT_REPLY_TO}" style="color:${INK};">${DEFAULT_REPLY_TO}</a>.</p>
+        </td></tr>
+        </table>
+      </td></tr>
+      <tr><td align="center" style="padding:18px 16px 0 16px;font:400 12px/18px ${SANS};color:${MUTED};">
+        ViperCore POS &middot; <a href="${SITE}" style="color:${MUTED};">vipercore.in</a><br>You are receiving this because you signed up for ViperCore.
+      </td></tr>
+    </table>
+  </td></tr>
+</table>
+</body>
+</html>`;
   return { subject, text, html };
 }
 
