@@ -283,12 +283,12 @@ export const workerSmtpSend: SmtpSend = async (message) => {
 /**
  * Email the keys. Resolves to what happened; never throws.
  */
-export async function sendKeysEmail(env: MailEnv, mail: KeysMail, smtp: SmtpSend = workerSmtpSend): Promise<{ buyer: boolean; owner: boolean; via: string }> {
+export async function sendKeysEmail(env: MailEnv, mail: KeysMail, smtp: SmtpSend = workerSmtpSend): Promise<{ buyer: boolean; owner: boolean; via: string; gmailError?: string }> {
   const from = isEmail(env.MAIL_FROM) ? env.MAIL_FROM : DEFAULT_FROM;
   const replyTo = isEmail(env.MAIL_REPLY_TO) ? env.MAIL_REPLY_TO : DEFAULT_REPLY_TO;
   const owner = isEmail(env.OWNER_EMAIL) ? env.OWNER_EMAIL : null;
   const buyer = isEmail(mail.to) ? mail.to : null;
-  const result = { buyer: false, owner: false, via: "none" };
+  const result: { buyer: boolean; owner: boolean; via: string; gmailError?: string } = { buyer: false, owner: false, via: "none" };
   const content = keysEmailContent(mail);
 
   if (buyer && env.GMAIL_USER && env.GMAIL_APP_PASSWORD) {
@@ -298,7 +298,9 @@ export async function sendKeysEmail(env: MailEnv, mail: KeysMail, smtp: SmtpSend
       await smtp({ host: "smtp.gmail.com", port: 465, user: env.GMAIL_USER, pass: env.GMAIL_APP_PASSWORD.replace(/\s+/g, ""), from, recipients, raw });
       return { buyer: true, owner: recipients.length > 1, via: "gmail" };
     } catch (err) {
-      console.error("keys email (gmail) failed:", err instanceof Error ? err.message : String(err));
+      // Which step failed, never the credentials (see smtpDialogue).
+      result.gmailError = err instanceof Error ? err.message : String(err);
+      console.error("keys email (gmail) failed:", result.gmailError);
     }
   }
 
