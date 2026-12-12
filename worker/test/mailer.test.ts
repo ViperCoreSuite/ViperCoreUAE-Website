@@ -57,7 +57,7 @@ describe('sendKeysEmail', () => {
   it('falls back to Cloudflare when Gmail fails', async () => {
     const b = binding();
     const r = await sendKeysEmail({ GMAIL_USER: 'me@gmail.com', GMAIL_APP_PASSWORD: 'x', OWNER_EMAIL: 'owner@example.in', EMAIL: b.EMAIL }, MAIL, async () => { throw new Error('SMTP sign-in failed (535).'); });
-    expect(r).toEqual({ buyer: true, owner: true, via: 'cloudflare' });
+    expect(r).toEqual({ buyer: true, owner: true, via: 'cloudflare', gmailError: 'SMTP sign-in failed (535).' });
     expect(b.sent.map((m) => m.to)).toEqual(['asha@example.in', 'owner@example.in']);
   });
 
