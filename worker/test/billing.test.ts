@@ -111,7 +111,7 @@ describe('POST /billing/start', () => {
 
     // Emailed: the buyer gets the keys, the owner gets a copy.
     expect(sent.map((m) => m.to)).toEqual(['asha@example.in', 'owner@example.in']);
-    expect(sent[0].from).toEqual({ email: 'onboarding@vipercore.in', name: 'ViperCore' });
+    expect(sent[0].from).toEqual({ email: 'onboarding@vipercore.in', name: 'ViperCore POS Onboarding' });
     expect(sent[0].replyTo).toBe('support@vipercore.in');
     expect(sent[0].text).toContain(keys.body.activationKey);
     expect(sent[0].text).toContain(keys.body.downloadKey);

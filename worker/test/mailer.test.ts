@@ -47,7 +47,7 @@ describe('sendKeysEmail', () => {
     const r = await sendKeysEmail({ GMAIL_USER: 'me@gmail.com', GMAIL_APP_PASSWORD: 'abcd efgh ijkl mnop', OWNER_EMAIL: 'owner@example.in', EMAIL: b.EMAIL }, MAIL, async (m) => { out.push(m); });
     expect(r).toEqual({ buyer: true, owner: true, via: 'gmail' });
     expect(out[0]).toMatchObject({ host: 'smtp.gmail.com', port: 465, user: 'me@gmail.com', pass: 'abcdefghijklmnop', from: 'onboarding@vipercore.in', recipients: ['asha@example.in', 'owner@example.in'] });
-    expect(out[0].raw).toContain('From: ViperCore <onboarding@vipercore.in>');
+    expect(out[0].raw).toContain('From: ViperCore POS Onboarding <onboarding@vipercore.in>');
     expect(out[0].raw).toContain('To: <asha@example.in>');
     expect(out[0].raw).toContain('Reply-To: <support@vipercore.in>');
     expect(out[0].raw).not.toContain('owner@example.in');

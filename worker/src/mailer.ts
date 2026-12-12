@@ -57,6 +57,8 @@ export type SmtpSend = (message: SmtpMessage) => Promise<void>;
 
 const DEFAULT_FROM = "onboarding@vipercore.in";
 const DEFAULT_REPLY_TO = "support@vipercore.in";
+/** The name buyers see in their inbox. */
+const FROM_NAME = "ViperCore POS Onboarding";
 const SITE = "https://vipercore.in";
 
 const isEmail = (v: unknown): v is string => typeof v === "string" && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(v);
@@ -237,7 +239,7 @@ export async function sendKeysEmail(env: MailEnv, mail: KeysMail, smtp: SmtpSend
 
   if (buyer && env.GMAIL_USER && env.GMAIL_APP_PASSWORD) {
     try {
-      const raw = buildMime({ from, fromName: "ViperCore", to: buyer, replyTo, ...content, messageId: crypto.randomUUID(), date: new Date() });
+      const raw = buildMime({ from, fromName: FROM_NAME, to: buyer, replyTo, ...content, messageId: crypto.randomUUID(), date: new Date() });
       const recipients = owner && owner.toLowerCase() !== buyer.toLowerCase() ? [buyer, owner] : [buyer];
       await smtp({ host: "smtp.gmail.com", port: 465, user: env.GMAIL_USER, pass: env.GMAIL_APP_PASSWORD.replace(/\s+/g, ""), from, recipients, raw });
       return { buyer: true, owner: recipients.length > 1, via: "gmail" };
@@ -247,7 +249,7 @@ export async function sendKeysEmail(env: MailEnv, mail: KeysMail, smtp: SmtpSend
   }
 
   if (env.EMAIL) {
-    const base = { from: { email: from, name: "ViperCore" }, replyTo };
+    const base = { from: { email: from, name: FROM_NAME }, replyTo };
     if (buyer) {
       try {
         await env.EMAIL.send({ ...base, to: buyer, ...content });
